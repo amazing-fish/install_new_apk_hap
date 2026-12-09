@@ -6,7 +6,6 @@ from pathlib import Path
 import subprocess
 import tempfile
 import threading
-import zipfile
 from typing import List, Optional
 
 from infra.tools import HdcError, resolve_hdc_executable
@@ -15,10 +14,12 @@ from platforms.base import (
     CollectResult,
     DeviceInfo,
     PlatformDriver,
+    collect_app_log_dir,
     parse_device_lines,
     run_probe,
     run_transfer,
     safe_filename_part,
+    zip_files,
 )
 
 
@@ -41,12 +42,6 @@ CRASH_LOG_DAYS = 7
 
 def _hdc_probe(command: List[str], cancel: Optional[threading.Event] = None) -> str:
     return run_probe(command, HdcError, "HDC", fail_marker="[Fail]", cancel=cancel)
-
-
-def _zip(files: List[Path], base: Path, zip_path: Path) -> None:
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for path in files:
-            archive.write(path, path.relative_to(base).as_posix())
 
 
 class HarmonyDriver(PlatformDriver):
@@ -116,7 +111,7 @@ class HarmonyDriver(PlatformDriver):
                     subprocess.CompletedProcess(command, 0, "", f"最近 {CRASH_LOG_DAYS} 天未匹配到 crash 文件"),
                 )
             zip_path = output_dir / f"harmony_crash_{safe_device_id}_{timestamp}.zip"
-            _zip(files, local_dir, zip_path)
+            zip_files(files, local_dir, zip_path)
         return CollectResult(command=command, process=fetched, zip_path=zip_path, file_count=len(files))
 
     def collect_app_log(
@@ -132,26 +127,14 @@ class HarmonyDriver(PlatformDriver):
         except KeyError as error:
             raise ValueError(f"unknown Harmony app log target: {target_key}") from error
         hdc = resolve_hdc_executable()
-        output_dir.mkdir(parents=True, exist_ok=True)
-        safe_device_id = safe_filename_part(device_id)
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        with tempfile.TemporaryDirectory(prefix=f"{target.archive_prefix}_{safe_device_id}_", dir=output_dir) as temp_dir:
-            temp_base = Path(temp_dir)
-            command = [hdc, "-t", device_id, "file", "recv", target.remote_path, str(temp_base / target_key)]
-            received = run_transfer(command, cancel)
-            if received.returncode != 0:
-                return CollectResult(command=command, process=received)
-            files = sorted(path for path in temp_base.rglob("*") if path.is_file())
-            if not files:
-                return CollectResult(
-                    command,
-                    subprocess.CompletedProcess(
-                        command, 0, received.stdout, received.stderr or f"{target.display_name}拉取成功但未发现文件"
-                    ),
-                )
-            zip_path = output_dir / f"{target.archive_prefix}_{safe_device_id}_{timestamp}.zip"
-            _zip(files, temp_base, zip_path)
-        return CollectResult(command=command, process=received, zip_path=zip_path, file_count=len(files))
+        return collect_app_log_dir(
+            device_id=device_id,
+            output_dir=output_dir,
+            target_key=target_key,
+            target=target,
+            build_command=lambda local_dest: [hdc, "-t", device_id, "file", "recv", target.remote_path, str(local_dest)],
+            cancel=cancel,
+        )
 
 
 HARMONY = HarmonyDriver()
