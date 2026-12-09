@@ -1,5 +1,22 @@
 # 变更记录
 
+## v1.1.0 - feature
+
+基于 `v1.0.0` 稳定桌面运行时基线，为「APP 日志」新增 Android 双应用固定目录直拉打包支持，并接入 Gemini PR Review 自动代码审查工作流。
+
+### 新增与改进
+
+- Android APP 日志直拉打包（#105 / #107）：
+  - 乾崑日志：`/sdcard/Android/data/com.yinwang.qiankunapp/files`（ZIP 前缀 `android_qiankun_logs_`）
+  - 鸿蒙智行日志：`/sdcard/Android/data/app.huawei.motor/files`（ZIP 前缀 `android_motor_logs_`）
+- `InstallerBridge.fetch_app_log` 按目标所属平台动态校验设备与提示语；前端「APP 日志」菜单按当前选中目标设备平台自动过滤展示对应目标（Android / Harmony）。
+- 在 `backend/platforms/base.py` 提取公共 `collect_app_log_dir` / `zip_files` 逻辑，Android 与 Harmony 驱动复用同一临时目录拉取、空目录保护（不生成空 ZIP）与失败诊断保留行为。
+
+### 工程与稳定性
+
+- 接入标准 `Gemini PR Review` 自动代码审查工作流与仓库提示词（#104 / #106）。
+- 回退此前导致单文件 EXE 桥接异常的 PR #102（#103），确保主干保持 `v1.0.0` 稳定桌面运行时，并将相关启动优化与无边框窗口改动迁至独立分支 `perf/101-startup-frameless-layout` 继续推进（#101）。
+
 ## v1.0.0 - refactor / performance
 
 界面栈由 Tkinter / sv-ttk 迁移为 PyWebView（Windows Edge WebView2）+ React / TypeScript / Tailwind CSS；Python 后端不再依赖 Tk。安装语义、`-t` 规则、工具解析、元数据安全边界与日志流程保持不变（#96 / #97）。
