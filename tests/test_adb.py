@@ -1,12 +1,14 @@
 """adb resolution and 'adb missing is an error, not zero devices'."""
 import os
 import subprocess
+import zipfile
 from pathlib import Path
 
 import pytest
 
 from infra import process, tools
 from platforms import DeviceDetectionResult, DeviceInfo, detect_devices
+from platforms.android import ANDROID
 from platforms.harmony import HARMONY
 
 
@@ -73,5 +75,80 @@ def test_failed_or_hung_adb_probe_is_an_error(adb_executable, monkeypatch, fake_
     result = detect_devices()
     assert expected in result.android_error
     assert fake_process.calls[0][1]['timeout'] == process.PROBE_TIMEOUT
+
+
+@pytest.mark.parametrize('target_key,expected_remote,expected_prefix', [
+    (
+        'android_qiankun',
+        '/sdcard/Android/data/com.yinwang.qiankunapp/files',
+        'android_qiankun_logs_',
+    ),
+    (
+        'android_motor',
+        '/sdcard/Android/data/app.huawei.motor/files',
+        'android_motor_logs_',
+    ),
+])
+def test_android_app_logs_use_one_fixed_pull_and_archive_files(
+    tmp_path, adb_executable, target_key, expected_remote, expected_prefix, fake_process,
+):
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        assert 'find' not in command
+        target = Path(command[-1])
+        (target / 'nested').mkdir(parents=True, exist_ok=True)
+        (target / 'app.log').write_text('payload', encoding='utf-8')
+        (target / 'nested' / 'detail.log').write_text('nested', encoding='utf-8')
+        return subprocess.CompletedProcess(command, 0, '2 files pulled', '')
+
+    fake_process.handler = run
+    result = ANDROID.collect_app_log('R5CW90ABCDE', tmp_path, target_key)
+
+    assert len(commands) == 1
+    assert commands[0] == [
+        adb_executable,
+        '-s',
+        'R5CW90ABCDE',
+        'pull',
+        expected_remote,
+        commands[0][-1],
+    ]
+    assert result.command == commands[0]
+    assert result.file_count == 2
+    assert result.zip_path is not None
+    assert result.zip_path.name.startswith(expected_prefix)
+    with zipfile.ZipFile(result.zip_path) as archive:
+        assert archive.namelist() == [
+            f'{target_key}/app.log',
+            f'{target_key}/nested/detail.log',
+        ]
+
+
+@pytest.mark.parametrize('target_key', ['android_qiankun', 'android_motor'])
+def test_android_app_log_pull_failure_retains_return_code(tmp_path, adb_executable, target_key, fake_process):
+    fake_process.handler = lambda command, **kwargs: subprocess.CompletedProcess(
+        command, 1, '', 'adb: error: failed to stat remote object: No such file or directory'
+    )
+    result = ANDROID.collect_app_log('android-1', tmp_path, target_key)
+    assert result.process.returncode == 1
+    assert 'No such file or directory' in result.process.stderr
+    assert result.zip_path is None
+
+
+def test_android_app_log_empty_success_is_reported_as_empty(tmp_path, adb_executable, fake_process):
+    fake_process.handler = lambda command, **kwargs: subprocess.CompletedProcess(command, 0, '0 files pulled', '')
+    result = ANDROID.collect_app_log('android-1', tmp_path, 'android_qiankun')
+    assert result.process.returncode == 0
+    assert '未发现文件' in result.process.stderr
+    assert result.file_count == 0
+    assert result.zip_path is None
+
+
+def test_unknown_android_app_log_target_is_rejected(tmp_path):
+    with pytest.raises(ValueError, match='unknown Android app log target'):
+        ANDROID.collect_app_log('android-1', tmp_path, 'unknown')
+
 
 

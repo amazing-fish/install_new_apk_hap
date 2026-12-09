@@ -880,7 +880,7 @@ class InstallerBridge:
         variant = "success" if ok else ("warn" if outcome.cancelled or outcome.skipped else "error")
         self._toast(outcome.status, summary, variant=variant)
 
-    # ---- UDID, Crash Log, Harmony App Log ----------------------------------------
+    # ---- UDID, Crash Log, App Log ------------------------------------------------
 
     def fetch_udid(self, device_id: Optional[str] = None) -> Dict[str, Any]:
         device = self._device_for_task("UDID", "请选择一个 Harmony 设备", device_id)
@@ -949,19 +949,27 @@ class InstallerBridge:
         return {"ok": True}
 
     def fetch_app_log(self, target_key: str, device_id: Optional[str] = None) -> Dict[str, Any]:
-        target = next(
-            (driver.app_log_targets[target_key] for driver in DRIVERS.values() if target_key in driver.app_log_targets),
+        owner = next(
+            ((drv, drv.app_log_targets[target_key]) for drv in DRIVERS.values() if target_key in drv.app_log_targets),
             None,
         )
-        if target is None:
+        if owner is None:
             return {"ok": False, "error": f"未知日志目标：{target_key}"}
-        device = self._device_for_task(target.display_name, "请选择一个 Harmony 设备", device_id)
+        owner_driver, target = owner
+        device = self._device_for_task(target.display_name, f"请选择一个 {owner_driver.label} 设备", device_id)
         if not device:
             return {"ok": False}
         driver = driver_for(device.platform)
         if driver is None or target_key not in driver.app_log_targets:
-            self._toast("仅支持 Harmony 设备", f"{target.display_name}仅支持 Harmony 设备", variant="warn")
-            self._append_log(f"获取{target.display_name}失败：设备 {self._device_label(device.device_id)} 非 Harmony", "warn")
+            self._toast(
+                f"仅支持 {owner_driver.label} 设备",
+                f"{target.display_name}仅支持 {owner_driver.label} 设备",
+                variant="warn",
+            )
+            self._append_log(
+                f"获取{target.display_name}失败：设备 {self._device_label(device.device_id)} 非 {owner_driver.label}",
+                "warn",
+            )
             return {"ok": False}
         output_dir = self.config_manager.resolved_log_output_dir()
         task = self.tasks.start("app_log", target.display_name)

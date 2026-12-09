@@ -5,7 +5,7 @@ import subprocess
 import time
 
 import platforms
-from platforms.android import ANDROID
+from platforms.android import ANDROID, APP_LOG_TARGETS as ANDROID_APP_LOG_TARGETS
 from platforms.base import DeviceInfo, InstallResult
 from platforms.harmony import APP_LOG_TARGETS, HARMONY
 
@@ -90,3 +90,16 @@ def test_harmony_app_log_targets_match_fixed_paths():
     assert cmd == ["adb", "-s", "dev1", "install", "-t", "app.apk"]
     cmd_no_t = ANDROID.install_command("dev1", Path("app.apk"), allow_test=False, executable="adb")
     assert cmd_no_t == ["adb", "-s", "dev1", "install", "app.apk"]
+
+
+def test_android_app_log_targets_match_fixed_paths_and_unique_keys():
+    assert ANDROID_APP_LOG_TARGETS["android_qiankun"].display_name == "乾崑日志"
+    assert ANDROID_APP_LOG_TARGETS["android_qiankun"].remote_path == "/sdcard/Android/data/com.yinwang.qiankunapp/files"
+    assert ANDROID_APP_LOG_TARGETS["android_qiankun"].archive_prefix == "android_qiankun_logs"
+    assert ANDROID_APP_LOG_TARGETS["android_motor"].display_name == "鸿蒙智行日志"
+    assert ANDROID_APP_LOG_TARGETS["android_motor"].remote_path == "/sdcard/Android/data/app.huawei.motor/files"
+    assert ANDROID_APP_LOG_TARGETS["android_motor"].archive_prefix == "android_motor_logs"
+
+    all_keys = [key for driver in platforms.DRIVERS.values() for key in driver.app_log_targets]
+    assert len(all_keys) == len(set(all_keys))
+

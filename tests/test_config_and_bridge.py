@@ -431,3 +431,77 @@ def test_clear_logs_increments_clear_gen_and_tags_events(tmp_path: Path):
         assert after["id"] > before["id"]
     finally:
         bridge.close()
+
+
+def test_bridge_app_logs_support_android_and_reject_mismatched_platform(tmp_path: Path, monkeypatch):
+    from platforms.android import ANDROID
+    from platforms.base import CollectResult, DeviceInfo
+    import subprocess
+
+    emitted: list[tuple[str, dict]] = []
+    bridge = InstallerBridge(
+        config_path=tmp_path / "cfg.json",
+        emit=lambda et, p: emitted.append((et, p)),
+        auto_start=False,
+    )
+    try:
+        android_dev = DeviceInfo("and-01", "android", "device", model="Pixel 9")
+        harmony_dev = DeviceInfo("hm-01", "harmony", "device")
+        bridge.devices = [android_dev, harmony_dev]
+
+        serialized_devices = {d["deviceId"]: d for d in bridge._serialize_devices()}
+        assert serialized_devices["and-01"]["hasAppLogs"] is True
+        assert serialized_devices["hm-01"]["hasAppLogs"] is True
+
+        targets = {t["key"]: t for t in bridge._serialize_app_log_targets()}
+        assert targets["android_qiankun"]["platform"] == "android"
+        assert targets["android_qiankun"]["remotePath"] == "/sdcard/Android/data/com.yinwang.qiankunapp/files"
+        assert targets["android_motor"]["platform"] == "android"
+        assert targets["android_motor"]["remotePath"] == "/sdcard/Android/data/app.huawei.motor/files"
+        assert targets["qiankun"]["platform"] == "harmony"
+        assert targets["demo"]["platform"] == "harmony"
+
+        # Android target on Harmony device -> rejected with Android platform message
+        bridge.selected_device_ids = ["hm-01"]
+        emitted.clear()
+        assert bridge.fetch_app_log("android_motor") == {"ok": False}
+        toasts = [p for et, p in emitted if et == "toast"]
+        assert toasts[-1]["title"] == "仅支持 Android 设备"
+        assert "鸿蒙智行日志" in toasts[-1]["message"]
+
+        # Harmony target on Android device -> rejected with Harmony platform message
+        bridge.selected_device_ids = ["and-01"]
+        emitted.clear()
+        assert bridge.fetch_app_log("qiankun") == {"ok": False}
+        toasts = [p for et, p in emitted if et == "toast"]
+        assert toasts[-1]["title"] == "仅支持 Harmony 设备"
+
+        # Android target on Android device -> dispatches to ANDROID.collect_app_log synchronously in test
+        called = []
+        zip_file = tmp_path / "android_qiankun_logs_and-01.zip"
+        zip_file.write_bytes(b"PK")
+
+        def fake_collect(device_id, output_dir, target_key, cancel=None):
+            called.append((device_id, target_key))
+            return CollectResult(
+                command=["adb", "-s", device_id, "pull", "/sdcard/Android/data/com.yinwang.qiankunapp/files", "dst"],
+                process=subprocess.CompletedProcess(["adb"], 0, "1 file pulled", ""),
+                zip_path=zip_file,
+                file_count=1,
+            )
+
+        monkeypatch.setattr(ANDROID, "collect_app_log", fake_collect)
+        monkeypatch.setattr(
+            bridge.tasks,
+            "run",
+            lambda task, work, on_done, on_error: on_done(work()),
+        )
+        emitted.clear()
+        assert bridge.fetch_app_log("android_qiankun") == {"ok": True}
+        assert called == [("and-01", "android_qiankun")]
+        toasts = [p for et, p in emitted if et == "toast"]
+        assert toasts[-1]["title"] == "乾崑日志已打包"
+        assert toasts[-1]["actionPath"] == str(zip_file)
+    finally:
+        bridge.close()
+

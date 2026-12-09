@@ -6,7 +6,31 @@ import threading
 from typing import Dict, List, Optional
 
 from infra.tools import AdbError, resolve_adb_executable
-from platforms.base import CollectResult, DeviceInfo, PlatformDriver, parse_device_lines, run_probe, run_transfer
+from platforms.base import (
+    AppLogTarget,
+    CollectResult,
+    DeviceInfo,
+    PlatformDriver,
+    collect_app_log_dir,
+    parse_device_lines,
+    run_probe,
+    run_transfer,
+)
+
+
+# Fixed app external files directories are pulled directly via `adb pull`.
+APP_LOG_TARGETS = {
+    "android_qiankun": AppLogTarget(
+        display_name="乾崑日志",
+        remote_path="/sdcard/Android/data/com.yinwang.qiankunapp/files",
+        archive_prefix="android_qiankun_logs",
+    ),
+    "android_motor": AppLogTarget(
+        display_name="鸿蒙智行日志",
+        remote_path="/sdcard/Android/data/app.huawei.motor/files",
+        archive_prefix="android_motor_logs",
+    ),
+}
 
 
 def _parse_adb_kv(tokens: List[str]) -> Dict[str, str]:
@@ -23,6 +47,7 @@ class AndroidDriver(PlatformDriver):
     key = "android"
     label = "Android"
     package_kind = "APK"
+    app_log_targets = APP_LOG_TARGETS
     crash_log_description = "Android 崩溃日志"
     tool_error = AdbError
 
@@ -82,6 +107,28 @@ class AndroidDriver(PlatformDriver):
             if not completed.stdout.endswith("\n"):
                 log_file.write("\n")
         return CollectResult(command=command, process=completed, appended_to=log_path)
+
+    def collect_app_log(
+        self,
+        device_id: str,
+        output_dir: Path,
+        target_key: str,
+        cancel: Optional[threading.Event] = None,
+    ) -> CollectResult:
+        """Pull one known app files directory directly and archive it locally."""
+        try:
+            target = APP_LOG_TARGETS[target_key]
+        except KeyError as error:
+            raise ValueError(f"unknown Android app log target: {target_key}") from error
+        adb = resolve_adb_executable()
+        return collect_app_log_dir(
+            device_id=device_id,
+            output_dir=output_dir,
+            target_key=target_key,
+            target=target,
+            build_command=lambda local_dest: [adb, "-s", device_id, "pull", target.remote_path, str(local_dest)],
+            cancel=cancel,
+        )
 
 
 ANDROID = AndroidDriver()

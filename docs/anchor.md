@@ -30,7 +30,7 @@
 - 底部安装/中止按钮固定可达；运行中主按钮变为“中止…”。
 - 结果提示使用非阻塞 Toast；产生文件的操作提供“打开位置”。
 - 设备行身份始终是 `device_id`；自定义名称只影响显示。
-- 设备操作区以一个“APP 日志”菜单承载乾崑 / Demo 两种 Harmony 应用日志。
+- 设备操作区以一个“APP 日志”菜单按目标设备平台展示对应的应用日志目标（Android：乾崑 / 鸿蒙智行；Harmony：乾崑 / Demo）。
 - 无桌面容器时（纯浏览器打开 `web_dist`）前端使用内置预览数据，仅用于布局检查。
 
 ## 安装语义
@@ -43,14 +43,17 @@
 - 用户主动中止显示“已中止”；命令失败显示“安装失败”；目标被跳过显示“安装未完成”；运行异常显示“安装异常”。
 - 安装判定：非零退出码失败；退出码 0 但某行以明确失败标记开头（hdc `[Fail]` / `error: failed to install`，adb `Failure [` / `adb: failed to install`）也判失败。输出文字永远不能把非零退出码改判为成功。
 
-## Harmony APP 日志
+## APP 日志
 
-- APP 日志只作用于目标设备，且目标必须是 Harmony。
-- 不在 `/data/app` 下执行全局 `find`，固定应用直接 `file recv`。
-- 乾崑：`/data/app/el2/100/base/com.yinwang.qiankunapp.hm/haps/phone/files/qklog/`。
-- Demo：`/data/app/el2/100/base/adsmobilesdk.all.huawei/haps/entry/files`。
-- 拉取成功后打包为 ZIP，输出到日志输出目录（默认 Windows `D:\`，不存在时 `~/install_new_apk_hap_logs`；可在设置中修改），前缀分别为 `qiankun_logs_`、`demo_logs_`。
-- `recv` 非零返回码保留完整命令、stdout/stderr 与返回码；成功但无文件时明确报告空结果，不生成空 ZIP。
+- APP 日志作用于单台目标设备，按设备平台匹配对应目标，固定路径直拉，不在设备上执行全局 `find`。
+- Android（`adb pull`）：
+  - 乾崑：`/sdcard/Android/data/com.yinwang.qiankunapp/files`（前缀 `android_qiankun_logs_`）。
+  - 鸿蒙智行：`/sdcard/Android/data/app.huawei.motor/files`（前缀 `android_motor_logs_`）。
+- Harmony（`hdc file recv`）：
+  - 乾崑：`/data/app/el2/100/base/com.yinwang.qiankunapp.hm/haps/phone/files/qklog/`（前缀 `qiankun_logs_`）。
+  - Demo：`/data/app/el2/100/base/adsmobilesdk.all.huawei/haps/entry/files`（前缀 `demo_logs_`）。
+- 拉取成功后打包为 ZIP，输出到日志输出目录（默认 Windows `D:\`，不存在时 `~/install_new_apk_hap_logs`；可在设置中修改）。
+- 拉取命令非零返回码保留完整命令、stdout/stderr 与返回码；成功但无文件时明确报告空结果，不生成空 ZIP。
 
 ## 设备与工具
 

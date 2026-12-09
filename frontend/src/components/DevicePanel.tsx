@@ -105,10 +105,19 @@ export function DevicePanel({
     return null;
   }, [devices, selectedDeviceIds, lastProbeFailed]);
 
+  const availableAppLogTargets = useMemo(() => {
+    if (!targetDevice) return [];
+    return appLogTargets.filter((target) => target.platform === targetDevice.platform);
+  }, [appLogTargets, targetDevice]);
+
   const busy = refreshing || Boolean(task);
   const canUdid = !busy && Boolean(targetDevice?.supportsUdid);
   const canCrashLog = !busy && Boolean(targetDevice);
-  const canAppLog = !busy && Boolean(targetDevice?.hasAppLogs);
+  const canAppLog = !busy && Boolean(targetDevice?.hasAppLogs) && availableAppLogTargets.length > 0;
+
+  useEffect(() => {
+    setAppLogOpen(false);
+  }, [canAppLog, targetDevice?.deviceId]);
 
   const toggleSelect = (deviceId: string) => {
     if (selectedSet.has(deviceId)) {
@@ -244,7 +253,7 @@ export function DevicePanel({
             <span>{task?.action === 'crash_log' ? '拉取中…' : '崩溃日志'}</span>
           </button>
 
-          {/* Harmony APP Log dropdown */}
+          {/* APP Log dropdown */}
           <div className="relative" ref={menuRef}>
             <button
               type="button"
@@ -252,8 +261,8 @@ export function DevicePanel({
               onClick={() => setAppLogOpen((v) => !v)}
               title={
                 canAppLog
-                  ? '直接拉取 Harmony 应用沙箱日志并打包 ZIP'
-                  : '仅支持单台 Harmony 设备'
+                  ? `直接拉取 ${targetDevice?.platformLabel ?? ''} 应用日志并打包 ZIP`
+                  : '需选中单台支持 APP 日志的目标设备'
               }
               className="flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--surface-subtle)] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
             >
@@ -267,11 +276,12 @@ export function DevicePanel({
             </button>
 
             {appLogOpen && canAppLog && (
-              <div className="absolute right-0 z-30 mt-1.5 w-52 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] p-1 shadow-lg shadow-slate-900/10 dark:shadow-black/40">
-                {appLogTargets.map((target) => (
+              <div className="absolute right-0 z-30 mt-1.5 w-64 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] p-1 shadow-lg shadow-slate-900/10 dark:shadow-black/40">
+                {availableAppLogTargets.map((target) => (
                   <button
                     key={target.key}
                     type="button"
+                    title={target.remotePath}
                     onClick={() => {
                       setAppLogOpen(false);
                       onFetchAppLog(target.key);
