@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import threading
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
+import zipfile
 
 from infra import process
 from infra.process import OutputCallback
@@ -202,3 +205,42 @@ def parse_device_lines(output: str, *, skip=lambda line: False) -> List[str]:
         for line in (raw.strip() for raw in output.splitlines())
         if line and not line.startswith(("*", "[")) and not skip(line)
     ]
+
+
+def zip_files(files: List[Path], base: Path, zip_path: Path) -> None:
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for path in files:
+            archive.write(path, path.relative_to(base).as_posix())
+
+
+def collect_app_log_dir(
+    *,
+    device_id: str,
+    output_dir: Path,
+    target_key: str,
+    target: AppLogTarget,
+    build_command: Callable[[Path], List[str]],
+    cancel: Optional[threading.Event] = None,
+) -> CollectResult:
+    """Pull/receive one fixed app log directory into a temp dir and archive it locally."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    safe_device_id = safe_filename_part(device_id)
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    with tempfile.TemporaryDirectory(prefix=f"{target.archive_prefix}_{safe_device_id}_", dir=output_dir) as temp_dir:
+        temp_base = Path(temp_dir)
+        command = build_command(temp_base / target_key)
+        transferred = run_transfer(command, cancel)
+        if transferred.returncode != 0:
+            return CollectResult(command=command, process=transferred)
+        files = sorted(path for path in temp_base.rglob("*") if path.is_file())
+        if not files:
+            return CollectResult(
+                command,
+                subprocess.CompletedProcess(
+                    command, 0, transferred.stdout, transferred.stderr or f"{target.display_name}拉取成功但未发现文件"
+                ),
+            )
+        zip_path = output_dir / f"{target.archive_prefix}_{safe_device_id}_{timestamp}.zip"
+        zip_files(files, temp_base, zip_path)
+    return CollectResult(command=command, process=transferred, zip_path=zip_path, file_count=len(files))
+

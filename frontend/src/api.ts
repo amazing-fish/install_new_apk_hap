@@ -72,7 +72,7 @@ function createPreviewMockState(): InitialAppState {
         product: 'e3qzcx',
         isNew: true,
         supportsUdid: false,
-        hasAppLogs: false,
+        hasAppLogs: true,
       },
       {
         deviceId: '21A0224715000482',
@@ -96,7 +96,7 @@ function createPreviewMockState(): InitialAppState {
         product: 'husky',
         isNew: false,
         supportsUdid: false,
-        hasAppLogs: false,
+        hasAppLogs: true,
       },
     ],
     selectedDeviceIds: ['R5CW90ABCDE', '21A0224715000482'],
@@ -198,6 +198,8 @@ function createPreviewMockState(): InitialAppState {
       restool: { available: true, path: 'vendor\\metadata-tools\\windows-x64\\restool.exe', error: null },
     },
     appLogTargets: [
+      { key: 'android_qiankun', displayName: '乾崑日志', remotePath: '/sdcard/Android/data/com.yinwang.qiankunapp/files', platform: 'android' },
+      { key: 'android_motor', displayName: '鸿蒙智行日志', remotePath: '/sdcard/Android/data/app.huawei.motor/files', platform: 'android' },
       { key: 'qiankun', displayName: '乾崑日志', remotePath: '/data/app/el2/100/base/com.yinwang.qiankunapp.hm/haps/phone/files/qklog/', platform: 'harmony' },
       { key: 'demo', displayName: 'Demo日志', remotePath: '/data/app/el2/100/base/adsmobilesdk.all.huawei/haps/entry/files', platform: 'harmony' },
     ],
@@ -389,10 +391,12 @@ export const bridgeApi = {
     if (window.pywebview?.api) {
       return window.pywebview.api.fetch_app_log(targetKey, deviceId);
     }
+    const target = mockState?.appLogTargets.find((item) => item.key === targetKey);
+    const cmdHint = target?.platform === 'android' ? 'adb pull' : 'hdc file recv';
     emitMock('toast', {
       id: `t-${Date.now()}`,
-      title: `已触发 ${targetKey} 日志拉取（预览）`,
-      message: '桌面端将直接执行 hdc file recv 并打包 ZIP',
+      title: `已触发 ${target?.displayName ?? targetKey} 拉取（预览）`,
+      message: `桌面端将直接执行 ${cmdHint} 并打包 ZIP`,
       variant: 'info',
     });
     return { ok: true };
