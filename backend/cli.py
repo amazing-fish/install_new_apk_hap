@@ -32,6 +32,14 @@ def _web_dist_index() -> Path:
     return Path(__file__).resolve().parent / "web_dist" / "index.html"
 
 
+def _webview_js_ready() -> bool:
+    spec = importlib.util.find_spec("webview")
+    if spec is None or not spec.origin:
+        return False
+    js_dir = Path(spec.origin).resolve().parent / "js"
+    return (js_dir / "api.js").is_file() and (js_dir / "lib" / "polyfill.js").is_file()
+
+
 def run_cli(arguments: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group(required=True)
@@ -51,6 +59,7 @@ def run_cli(arguments: list[str]) -> int:
             "web_dist_ready": _web_dist_index().is_file(),
             "webview_available": importlib.util.find_spec("webview") is not None
             and (sys.platform != "win32" or importlib.util.find_spec("clr_loader") is not None),
+            "webview_js_ready": _webview_js_ready(),
         }
         args.env_check.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return 0

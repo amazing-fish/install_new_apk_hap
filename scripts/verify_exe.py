@@ -60,6 +60,8 @@ def main() -> None:
             raise SystemExit(f"Bundled frontend web_dist/index.html missing in isolated EXE: {env_report}")
         if env_report.get("webview_available") is not True:
             raise SystemExit(f"PyWebView / clr_loader runtime unavailable in isolated EXE: {env_report}")
+        if env_report.get("webview_js_ready") is not True:
+            raise SystemExit(f"PyWebView JS bridge assets (api.js / polyfill.js) missing in isolated EXE: {env_report}")
         if env_report.get("version") != expected_version:
             raise SystemExit(
                 f"Embedded VERSION mismatch in isolated EXE: expected {expected_version!r}, got {env_report.get('version')!r}"
@@ -101,6 +103,7 @@ def main() -> None:
             "version": env_report.get("version"),
             "web_dist_ready": env_report.get("web_dist_ready"),
             "webview_available": env_report.get("webview_available"),
+            "webview_js_ready": env_report.get("webview_js_ready"),
             "bundled_directory": env_report.get("bundled_directory"),
             "manifest_files": sorted(manifest["files"].keys()),
             "tools": env_report["tools"],

@@ -114,4 +114,5 @@ def test_create_package_tools_archive_and_spec_filtering(tmp_path):
     assert "package_tools.zip" in spec_text
     assert "'tkinter'" in spec_text
     assert "webbrowserinterop.x64.dll" in spec_text
+    assert "polyfill.js" not in spec_text
     assert "webviewloader.dll" not in spec_text.lower()

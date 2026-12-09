@@ -54,7 +54,6 @@ EXCLUDED_MODULES = [
     "webview.platforms.cocoa",
     "webview.platforms.android",
     "webview.platforms.cef",
-    "webview.platforms.mshtml",
 ]
 
 
@@ -90,7 +89,7 @@ def generate_pyinstaller_spec(
     tools_archive: Path,
     icon_path: Path,
 ) -> Path:
-    """Write a trimmed PyInstaller onefile spec keeping WebView2 runtime loaders intact."""
+    """Write a trimmed PyInstaller onefile spec keeping WebView2 runtime loaders and JS bridge intact."""
     spec_path.parent.mkdir(parents=True, exist_ok=True)
     datas = [
         (str(WEB_DIST), "web_dist"),
@@ -113,14 +112,13 @@ a = Analysis(
     runtime_hooks=[],
     excludes={repr(EXCLUDED_MODULES)},
     noarchive=False,
-    optimize=1,
 )
 
 def _keep_entry(entry):
     dest = entry[0].replace('\\\\', '/').lower()
     if dest.endswith('webbrowserinterop.x86.dll') or dest.endswith('webbrowserinterop.x64.dll'):
         return False
-    if dest.endswith('pywebview-android.jar') or dest.endswith('/js/lib/polyfill.js'):
+    if dest.endswith('pywebview-android.jar'):
         return False
     return True
 
@@ -134,7 +132,7 @@ exe = EXE(
     a.scripts,
     a.binaries,
     a.datas,
-    [('O', None, 'OPTION')],
+    [],
     name='install_new_apk_hap',
     debug=False,
     bootloader_ignore_signals=False,
