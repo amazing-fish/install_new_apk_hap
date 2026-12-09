@@ -1,5 +1,21 @@
 # 变更记录
 
+## v1.2.0 - perf / ui
+
+合入经独立分支实机验收的启动速度优化、Win32 一体化无边框窗口与日志交互增强（#101 / #109），在保留 `v1.1.0` Android 双应用 APP 日志支持的基础上完成全面性能与桌面质感升级。
+
+### 性能
+
+- **单文件 EXE 懒解压与体积裁剪**：内置 `package_tools.zip` 按 manifest 摘要懒解压持久化到 `%LOCALAPPDATA%/install_new_apk_hap/package_tools/<hash>/`（缺失时回退临时目录），裁剪冗余依赖并保留 PyWebView JS 桥接脚本（`polyfill.js` / `api.js`）与 WebView2 加载器。
+- **WebView2 启动与缓存优化**：启用持久化 WebView2 缓存目录（`private_mode=False`）与固定本地端口 `127.0.0.1:42001` 优先复用，并在后台线程预热 `diagnose_tools()`。
+- **元数据缓存命中修复**：改用基于 manifest / 内容 SHA-256 的稳定 `tool_fingerprint`，解决单文件 EXE 每次重启临时解压路径变化导致 `metadata_cache.json` 失效的问题。
+
+### 界面与交互
+
+- **一体化无边框窗口**：新增 `backend/win_window.py`（Win32 `WM_NCCALCSIZE`、DWM 深浅色标题栏同步与系统圆角、自定义多尺寸应用图标 `backend/assets/app_icon.ico`），集成最小化 / 最大化还原 / 关闭、双击最大化、拖拽及边缘缩放。
+- **默认尺寸与布局紧凑化**：默认窗口尺寸调整为 `860 × 860`（按主屏工作区钳位，最小 `700 × 660`）并记忆正常态宽高；安装包双卡并排与紧凑间距确保运行日志默认可见至少 4 行。
+- **交互与工程增强**：收敛前端 RPC 暴露面为 23 方法 `JsApiFacade`；日志区支持向上翻阅自动暂停滚底、单条复制及内联「打开位置」按钮；`--env-check` 与 `verify_exe.py` 新增 `webview_js_ready` 校验。
+
 ## v1.1.0 - feature
 
 基于 `v1.0.0` 稳定桌面运行时基线，为「APP 日志」新增 Android 双应用固定目录直拉打包支持，并接入 Gemini PR Review 自动代码审查工作流。
