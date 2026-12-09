@@ -4,7 +4,7 @@
 
 ## 核心流程
 
-1. `backend/main.py` 创建 PyWebView 窗口（Windows 使用 Edge WebView2 + `win_window.NativeWindowController` 一体化无边框窗口，保留原生阴影、缩放与 Aero Snap），通过持久化 `storage_path`（`private_mode=False`）与无反查 DNS 本地静态服务（`FastLocalServer`）加载 `backend/web_dist/index.html`，经由显式薄门面 `bridge.JsApiFacade` 暴露 23 个 RPC 方法给前端，并在 DOM `drop` 事件上读取原生文件路径。
+1. `backend/main.py` 创建 PyWebView 窗口（Windows 使用 Edge WebView2 + `win_window.NativeWindowController` 一体化无边框窗口，保留原生阴影、缩放与 Aero Snap），通过持久化 `storage_path`（`private_mode=False`）与优先复用固定端口 127.0.0.1:42001 的 PyWebView 内置本地服务加载 `backend/web_dist/index.html`，经由显式薄门面 `bridge.JsApiFacade` 暴露 23 个 RPC 方法给前端，并在 DOM `drop` 事件上读取原生文件路径。
 2. 设备刷新调用 `platforms.detect_devices`：各平台驱动**并行**探测；任一平台失败时保留其他平台设备并明确记录原因，且不做“单设备自动选择”。
 3. 安装包扫描为单趟 `os.scandir`，在后台线程执行；APK/HAP 各自按修改时间默认选最新候选。每种包一个 `packages.PackageSlot`；前端按索引回报选择，显示文本从不用来反查文件。扫描失败保留上次结果；拖入单个文件时扫描其目录并选中该文件。
 4. 包元数据由 `metadata.loader.PackageLabelLoader` 读取：先返回缓存命中，再优先解析当前选中包，其余候选受控并发、增量回传。结果必须属于最近一次扫描且文件指纹未变才合并；合并只改显示，不改选择。成功结果按“文件指纹 + 基于 manifest/内容 SHA-256 的工具指纹”持久化到配置目录 `metadata_cache.json`，瞬时失败（`invalid` / `limited` / `tool_failed`）不缓存。
@@ -77,7 +77,7 @@ Windows 配置文件：`%APPDATA%/install_new_apk_hap/app_config.json`。字段�
 
 ## 模块职责
 
-- `backend/main.py`：PyWebView 启动、持久化 WebView2 缓存与 `FastLocalServer`、原生拖放绑定、窗口尺寸记忆、CLI 分派。
+- `backend/main.py`：PyWebView 启动、持久化 WebView2 缓存与固定端口复用、原生拖放绑定、窗口尺寸记忆、CLI 分派。
 - `backend/win_window.py`：Win32 `WM_NCCALCSIZE` 无边框一体化窗口、DPI 工作区尺寸计算、DWM 主题/圆角与自定义图标加载。
 - `backend/bridge.py`：前端显式 RPC 门面 `JsApiFacade`、状态持有与事件推送、后台工具预热、安装/日志/UDID 编排。
 - `backend/controller.py`：`TaskRunner`、`resolve_target`、安装计划冻结与并行/顺序执行。

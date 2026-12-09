@@ -4,7 +4,6 @@ on:
   push:
     tags:
       - "v*"
-      - "perf-v*"
   workflow_dispatch:
     inputs:
       version:
@@ -46,11 +45,6 @@ jobs:
             $tagVersion = $env:GITHUB_REF_NAME
             if ($tagVersion -ne $fileVersion) {
               throw "Tag '$tagVersion' does not match VERSION '$fileVersion'."
-            }
-          } elseif ($env:GITHUB_REF -like 'refs/tags/perf-v*') {
-            $tagVersion = $env:GITHUB_REF_NAME
-            if (-not $tagVersion.StartsWith("perf-$fileVersion")) {
-              throw "Prerelease tag '$tagVersion' must start with 'perf-$fileVersion'."
             }
           }
 
@@ -99,8 +93,7 @@ jobs:
           retention-days: 30
 
       - name: Upload release asset
-        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/perf-v')
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          prerelease: ${{ startsWith(github.ref, 'refs/tags/perf-v') }}
           files: dist/install_new_apk_hap.exe
