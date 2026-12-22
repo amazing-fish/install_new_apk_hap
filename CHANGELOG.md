@@ -1,5 +1,16 @@
 # 变更记录
 
+## v1.2.2 - bugfix
+
+加固 Windows 桌面端单实例隔离、关闭与跨线程事件推送生命周期，并补充启动分段诊断日志与 EXE PE 版本元信息（#114）。
+
+### 修复与增强
+
+- **Windows 单实例互斥与已有窗口唤起**：在 `backend/win_window.py` 新增 `SingleInstanceGuard`（命名 Mutex `Local\install_new_apk_hap_single_instance_v1`）与 `activate_existing_window`，重复启动时直接唤起已有窗口并退出，避免多实例争抢同一 WebView2 用户数据目录导致启动卡顿与子进程长期滞留（`INSTALLER_ALLOW_MULTIPLE=1` 时按 PID 隔离目录；CLI 诊断模式不受影响）。
+- **消除关闭期与跨线程推送竞态**：自绘标题栏关闭按钮改为延迟 50 ms 投递纯 Win32 `WM_CLOSE`，`minimize` / `toggle_maximize` / `is_normal` 改为线程安全纯 Win32 实现；事件推送在 Windows 下改走非阻塞 `CoreWebView2.ExecuteScriptAsync` 并增加窗口就绪/关闭门控，关闭前退订 `SystemEvents.UserPreferenceChanged` 且在 `requirements.txt` 约束 `pywebview>=5.3,<7` 与 `pythonnet>=3.0.3,<3.2; sys_platform == "win32"`。
+- **启动分段耗时自打点**：新增 `backend/startup_diag.py`，将各启动与退出阶段耗时以有界 JSONL 写入 `%LOCALAPPDATA%\install_new_apk_hap\startup.log`（写失败静默降级）。
+- **EXE PE 版本元信息与校验**：`scripts/build_exe.py` 依据 `VERSION` 自动生成并嵌入 Windows `VSVersionInfo`，`scripts/verify_exe.py` 在 Windows 下校验产出 EXE 的 `VS_FIXEDFILEINFO` 文件版本号。
+
 ## v1.2.1 - bugfix
 
 修复 Harmony HAP 安装失败但 `hdc` 返回退出码 `0` 时仍误报安装成功的问题（#111 / #112）。
