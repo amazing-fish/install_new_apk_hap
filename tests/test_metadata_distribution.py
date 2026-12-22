@@ -6,8 +6,16 @@ import zipfile
 
 import pytest
 
-from scripts.build_exe import REQUIRED_FILES, TOOLS, create_package_tools_archive, generate_pyinstaller_spec, verify_bundle
-from scripts.verify_exe import print_summary_json
+from scripts.build_exe import (
+    REQUIRED_FILES,
+    TOOLS,
+    create_package_tools_archive,
+    generate_pyinstaller_spec,
+    generate_windows_version_file,
+    parse_version_tuple,
+    verify_bundle,
+)
+from scripts.verify_exe import print_summary_json, read_pe_file_version
 import cli
 
 
@@ -116,3 +124,44 @@ def test_create_package_tools_archive_and_spec_filtering(tmp_path):
     assert "webbrowserinterop.x64.dll" in spec_text
     assert "polyfill.js" not in spec_text
     assert "webviewloader.dll" not in spec_text.lower()
+
+
+def test_windows_version_file_and_spec_wiring(tmp_path):
+    assert parse_version_tuple("v1.2.1") == (1, 2, 1, 0)
+    assert parse_version_tuple("2.3.4.5") == (2, 3, 4, 5)
+    with pytest.raises(ValueError):
+        parse_version_tuple("invalid")
+
+    ver_path = generate_windows_version_file("v1.2.1", tmp_path / "version_info.txt")
+    content = ver_path.read_text(encoding="utf-8")
+
+    # Evaluate the generated PyInstaller VSVersionInfo payload with stub constructors.
+    env = {
+        "VSVersionInfo": lambda **kw: kw,
+        "FixedFileInfo": lambda **kw: kw,
+        "StringFileInfo": lambda kids: kids,
+        "StringTable": lambda lang, structs: {"lang": lang, "structs": dict(structs)},
+        "StringStruct": lambda k, v: (k, v),
+        "VarFileInfo": lambda kids: kids,
+        "VarStruct": lambda k, v: (k, v),
+    }
+    parsed = eval(content, {"__builtins__": {}}, env)
+    assert parsed["ffi"]["filevers"] == (1, 2, 1, 0)
+    assert parsed["ffi"]["prodvers"] == (1, 2, 1, 0)
+    table = parsed["kids"][0][0]
+    assert table["lang"] == "040904B0"
+    assert table["structs"]["FileVersion"] == "1.2.1.0"
+    assert table["structs"]["ProductVersion"] == "v1.2.1"
+    assert table["structs"]["OriginalFilename"] == "install_new_apk_hap.exe"
+
+    files = verify_bundle(TOOLS)
+    archive_path = create_package_tools_archive(files, tmp_path / "package_tools.zip")
+    spec_path = generate_pyinstaller_spec(
+        spec_path=tmp_path / "app_ver.spec",
+        tools_archive=archive_path,
+        icon_path=tmp_path / "missing.ico",
+        version_file=ver_path,
+    )
+    assert repr(str(ver_path)) in spec_path.read_text(encoding="utf-8")
+    if sys.platform != "win32":
+        assert read_pe_file_version(ver_path) is None

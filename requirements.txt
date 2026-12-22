@@ -1,2 +1,4 @@
 # Core desktop WebView runtime (uses Windows built-in Edge WebView2)
-pywebview>=5.3
+pywebview>=5.3,<7
+# Avoid pythonnet 3.2.x WinForms event-handler retention regression (pythonnet#2755)
+pythonnet>=3.0.3,<3.2; sys_platform == "win32"

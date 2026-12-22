@@ -83,11 +83,79 @@ def create_package_tools_archive(files: list[Path], output_zip: Path) -> Path:
     return output_zip
 
 
+def parse_version_tuple(version_str: str) -> tuple[int, int, int, int]:
+    """Parse repository VERSION (e.g. 'v1.2.1') into a 4-part Windows PE version tuple."""
+    raw = version_str.strip().lstrip("vV")
+    parts: list[int] = []
+    for token in raw.split("."):
+        digits = ""
+        for ch in token:
+            if ch.isdigit():
+                digits += ch
+            else:
+                break
+        if not digits:
+            raise ValueError(f"Unsupported VERSION format for Windows PE metadata: {version_str!r}")
+        value = int(digits)
+        if value > 0xFFFF:
+            raise ValueError(f"Version component exceeds 16-bit Windows PE limit: {version_str!r}")
+        parts.append(value)
+    if not parts or len(parts) > 4:
+        raise ValueError(f"Unsupported VERSION format for Windows PE metadata: {version_str!r}")
+    while len(parts) < 4:
+        parts.append(0)
+    return (parts[0], parts[1], parts[2], parts[3])
+
+
+def generate_windows_version_file(version_str: str, output_path: Path) -> Path:
+    """Generate a PyInstaller UTF-8 VSVersionInfo text file so Windows shows real EXE version metadata."""
+    version_tuple = parse_version_tuple(version_str)
+    dotted = ".".join(str(part) for part in version_tuple)
+    product_ver = version_str.strip() or dotted
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    text = f"""# UTF-8
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers={version_tuple!r},
+    prodvers={version_tuple!r},
+    mask=0x3F,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0),
+  ),
+  kids=[
+    StringFileInfo(
+      [
+        StringTable(
+          '040904B0',
+          [
+            StringStruct('CompanyName', 'amazing-fish'),
+            StringStruct('FileDescription', 'APK / HAP 安装工具'),
+            StringStruct('FileVersion', {dotted!r}),
+            StringStruct('InternalName', 'install_new_apk_hap'),
+            StringStruct('OriginalFilename', 'install_new_apk_hap.exe'),
+            StringStruct('ProductName', 'APK / HAP 安装工具'),
+            StringStruct('ProductVersion', {product_ver!r}),
+          ],
+        )
+      ]
+    ),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])]),
+  ],
+)
+"""
+    output_path.write_text(text, encoding="utf-8")
+    return output_path
+
+
 def generate_pyinstaller_spec(
     *,
     spec_path: Path,
     tools_archive: Path,
     icon_path: Path,
+    version_file: Path | None = None,
 ) -> Path:
     """Write a trimmed PyInstaller onefile spec keeping WebView2 runtime loaders and JS bridge intact."""
     spec_path.parent.mkdir(parents=True, exist_ok=True)
@@ -100,6 +168,7 @@ def generate_pyinstaller_spec(
         datas.append((str(icon_path), "assets"))
 
     icon_repr = repr(str(icon_path)) if icon_path.is_file() else "None"
+    version_repr = repr(str(version_file)) if (version_file is not None and version_file.is_file()) else "None"
     spec_text = f"""# -*- mode: python ; coding: utf-8 -*-
 a = Analysis(
     [{repr(str(ROOT / 'backend' / 'main.py'))}],
@@ -147,6 +216,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon={icon_repr},
+    version={version_repr},
 )
 """
     spec_path.write_text(spec_text, encoding="utf-8")
@@ -180,10 +250,16 @@ def main() -> None:
         raise SystemExit(f"--skip-frontend specified but {WEB_DIST / 'index.html'} is missing")
 
     tools_archive = create_package_tools_archive(files, ROOT / "build" / "package_tools.zip")
+    version_str = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    version_file = generate_windows_version_file(
+        version_str,
+        ROOT / "build" / "version_info.txt",
+    )
     spec_path = generate_pyinstaller_spec(
         spec_path=ROOT / "build" / "install_new_apk_hap.spec",
         tools_archive=tools_archive,
         icon_path=APP_ICON,
+        version_file=version_file,
     )
     command = [
         sys.executable,
