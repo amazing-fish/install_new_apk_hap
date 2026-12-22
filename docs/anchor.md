@@ -43,7 +43,7 @@
 - 多设备默认并行（配置 `parallel_install`、`max_concurrency` 1–8），可切回顺序；每台独立判定、独立回传状态。
 - 安装输出逐行实时写入日志；stderr 只是输出通道。
 - 用户主动中止显示“已中止”；命令失败显示“安装失败”；目标被跳过显示“安装未完成”；运行异常显示“安装异常”。
-- 安装判定：非零退出码失败；退出码 0 但某行以明确失败标记开头（hdc `[Fail]` / `error: failed to install`，adb `Failure [` / `adb: failed to install`）也判失败。输出文字永远不能把非零退出码改判为成功。
+- 安装判定：非零退出码失败；退出码 0 但某行以明确失败标记开头（hdc `[Fail]` / `error: failed to install`，adb `Failure [` / `adb: failed to install`），或 hdc `[Info]... msg:` 后的消息体以明确失败标记开头，也判失败。输出文字永远不能把非零退出码改判为成功。
 
 ## APP 日志
 

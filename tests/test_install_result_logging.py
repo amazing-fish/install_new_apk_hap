@@ -45,6 +45,19 @@ FAILURE_MARKER_CASES = [
     pytest.param("Performing Streamed Install\n", "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: x]\n", id="adb-failure"),
     pytest.param("", "adb: failed to install app.apk: Failure [INSTALL_FAILED_TEST_ONLY]\n", id="adb-failed-to-install"),
     pytest.param("  [Fail]indented\r\n", "", id="leading-whitespace-crlf"),
+    pytest.param(
+        "[Info]App install path:C:\\Downloads\\App (1)\\outputs\\phone_334cfe0.hap "
+        "msg:error: failed to install bundle. code:9568423 error: Failed to install the HAP "
+        "because the device is unauthorized, make sure the UDID of your device is configured in the signing profile. \n"
+        "AppMod finish\n",
+        "",
+        id="hdc-info-msg-error-bundle",
+    ),
+    pytest.param(
+        "",
+        "[Info]App install path:app.hap msg:[Fail][E001000] failed\n",
+        id="hdc-info-msg-fail-stderr",
+    ),
 ]
 
 
@@ -56,12 +69,27 @@ def test_zero_exit_with_explicit_failure_marker_is_a_failure(stdout, stderr):
     assert result.failure_reason and result.failure_reason.startswith("输出包含失败标记")
 
 
+def test_hdc_info_msg_failure_preserves_full_diagnostic_line():
+    command = ["hdc", "install", "phone_334cfe0.hap"]
+    line = (
+        "[Info]App install path:C:\\Downloads\\App (1)\\outputs\\phone_334cfe0.hap "
+        "msg:error: failed to install bundle. code:9568423 error: Failed to install the HAP."
+    )
+    result = InstallResult(command, subprocess.CompletedProcess(command, 0, f"{line}\nAppMod finish\n", ""), 1.0)
+
+    assert result.failure_reason == f"输出包含失败标记：{line}"
+
 
 @pytest.mark.parametrize("stdout,stderr", [
     pytest.param("", "Success\n", id="adb-success-stderr"),
     pytest.param("install bundle successfully.\nAppMod finish\n", "", id="hdc-success"),
     pytest.param("Performing Streamed Install\nSuccess\n", "", id="adb-streamed"),
     pytest.param("[Info]App install path:app.hap msg:install bundle successfully.\n", "", id="hdc-info-line"),
+    pytest.param(
+        "[Info]App install path:/tmp/dir msg:error: failed to install/app.hap msg:install bundle successfully.\n",
+        "",
+        id="hdc-info-path-contains-marker",
+    ),
     pytest.param("installing, Failure [ will be printed on error\n", "", id="marker-not-at-line-start"),
 ])
 def test_successful_outputs_are_not_treated_as_failures(stdout, stderr):

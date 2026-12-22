@@ -34,6 +34,9 @@ INSTALL_FAILURE_MARKERS = (
     re.compile(r"^Failure \["),                      # adb: Failure [INSTALL_FAILED_...]
     re.compile(r"^adb: failed to install"),          # adb: failed to install app.apk: ...
 )
+# hdc wraps bm output into `[Info]App install path:<path> msg:<result>`.
+# Greedy `.*` binds to the last `msg:` so a path segment cannot forge a failure.
+_HDC_INFO_MSG_PREFIX = re.compile(r"^\[Info\](?:.*\s)?msg:\s*", re.I)
 
 
 @dataclass
@@ -50,7 +53,11 @@ class InstallResult:
         for stream in (self.process.stdout, self.process.stderr):
             for line in (stream or "").splitlines():
                 stripped = line.strip()
-                if any(marker.match(stripped) for marker in INSTALL_FAILURE_MARKERS):
+                candidates = [stripped]
+                info_msg = _HDC_INFO_MSG_PREFIX.match(stripped)
+                if info_msg:
+                    candidates.append(stripped[info_msg.end():])
+                if any(marker.match(text) for text in candidates for marker in INSTALL_FAILURE_MARKERS):
                     return f"输出包含失败标记：{stripped}"
         return None
 
