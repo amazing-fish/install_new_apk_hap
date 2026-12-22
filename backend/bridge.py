@@ -74,13 +74,17 @@ class InstallerBridge:
         config_path: Optional[Path] = None,
         emit: Optional[Callable[[str, Any], None]] = None,
         auto_start: bool = True,
+        on_first_initial_state: Optional[Callable[[], None]] = None,
     ) -> None:
         self._state_lock = threading.RLock()
         self._emit_fn = emit
         self._window = None  # Attached by main.py once PyWebView window is created
         self._window_controller = None
+        self._window_ready = False
         self._window_maximized = False
         self._version = _read_version()
+        self._on_first_initial_state = on_first_initial_state
+        self._first_initial_state_fired = False
 
         cfg_path = config_path or default_config_path()
         self.config_manager = ConfigManager(cfg_path)
@@ -102,6 +106,7 @@ class InstallerBridge:
         self._log_seq = 0
         self._log_clear_gen = 0
         self._event_revs: Dict[str, int] = {"devices": 0, "packages": 0, "task": 0, "settings": 0}
+        self._closing = False
         self._closed = False
         self._device_ids_before_last_refresh: Optional[Set[str]] = None
         self._latest_refresh_request_id = 0
@@ -127,13 +132,23 @@ class InstallerBridge:
     # ---- Window & event plumbing -------------------------------------------------
 
     def attach_window(self, window) -> None:
-        self._window = window
+        with self._state_lock:
+            self._window = window
+            self._window_ready = False
+
+    def mark_window_ready(self) -> None:
+        with self._state_lock:
+            if not self._closing and not self._closed and self._window is not None:
+                self._window_ready = True
 
     def attach_window_controller(self, controller) -> None:
-        self._window_controller = controller
+        with self._state_lock:
+            self._window_controller = controller
         if controller is not None:
             try:
-                self._window_maximized = bool(controller.is_maximized())
+                maximized = bool(controller.is_maximized())
+                with self._state_lock:
+                    self._window_maximized = maximized
             except Exception:
                 pass
 
@@ -148,7 +163,7 @@ class InstallerBridge:
         except Exception:
             return
         with self._state_lock:
-            if self._closed:
+            if self._closing or self._closed:
                 return
             self._tools_cache = report
             self._tools_ready.set()
@@ -158,26 +173,47 @@ class InstallerBridge:
         callback()
 
     def _emit(self, event_type: str, payload: Any) -> None:
-        if self._emit_fn is not None:
+        with self._state_lock:
+            emit_fn = self._emit_fn
+            closing = self._closing or self._closed
+            win = self._window
+            win_ready = self._window_ready
+            ctrl = self._window_controller
+        if emit_fn is not None:
             try:
-                self._emit_fn(event_type, payload)
+                emit_fn(event_type, payload)
             except Exception:
                 pass
             return
-        win = self._window
-        if win is None:
+        if closing or win is None or not win_ready:
             return
         try:
             encoded = json.dumps({"type": event_type, "payload": payload}, ensure_ascii=False)
-            win.evaluate_js(f"window.__INSTALLER_EVENT__ && window.__INSTALLER_EVENT__({encoded});")
+            script = f"try{{window.__INSTALLER_EVENT__&&window.__INSTALLER_EVENT__({encoded});}}catch(_){{}}"
+            if ctrl is not None and hasattr(ctrl, "execute_js_async"):
+                handled = ctrl.execute_js_async(script)
+                if handled is not None:
+                    return
+            win.evaluate_js(script)
         except Exception:
             pass
+
+    def begin_closing(self) -> None:
+        """Stop all future GUI emissions and cancel active tasks without blocking the UI thread."""
+        with self._state_lock:
+            self._closing = True
+            self._window_ready = False
+            self._window = None
+        if self.tasks.busy:
+            self.tasks.cancel()
 
     def close(self, timeout: float = 10.0) -> None:
         with self._state_lock:
             if self._closed:
                 return
+            self._closing = True
             self._closed = True
+            self._window_ready = False
             self._window = None
         if self.tasks.busy:
             self.tasks.cancel()
@@ -348,8 +384,19 @@ class InstallerBridge:
     # ---- Public RPC API (called from JS via pywebview.api) -----------------------
 
     def get_initial_state(self) -> Dict[str, Any]:
+        first_hook: Optional[Callable[[], None]] = None
         with self._state_lock:
+            if not self._closing and not self._closed and self._window is not None:
+                self._window_ready = True
+            if not self._first_initial_state_fired and self._on_first_initial_state is not None:
+                self._first_initial_state_fired = True
+                first_hook = self._on_first_initial_state
             tools_snapshot = dict(self._tools_cache) if self._tools_cache is not None else None
+        if first_hook is not None:
+            try:
+                first_hook()
+            except Exception:
+                pass
         if tools_snapshot is None:
             if self._auto_start:
                 self._tools_ready.wait(timeout=0.05)
@@ -1310,7 +1357,10 @@ class InstallerBridge:
         ctrl = self._window_controller
         if ctrl is None:
             return {"ok": False}
-        return {"ok": bool(ctrl.close())}
+        ok = bool(ctrl.close())
+        if ok:
+            self.begin_closing()
+        return {"ok": ok}
 
 
 class JsApiFacade:

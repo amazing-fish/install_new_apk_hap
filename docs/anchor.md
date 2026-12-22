@@ -4,12 +4,12 @@
 
 ## 核心流程
 
-1. `backend/main.py` 创建 PyWebView 窗口（Windows 使用 Edge WebView2 + `win_window.NativeWindowController` 一体化无边框窗口，保留原生阴影、缩放与 Aero Snap），通过持久化 `storage_path`（`private_mode=False`）与优先复用固定端口 127.0.0.1:42001 的 PyWebView 内置本地服务加载 `backend/web_dist/index.html`，经由显式薄门面 `bridge.JsApiFacade` 暴露 23 个 RPC 方法给前端，并在 DOM `drop` 事件上读取原生文件路径。
+1. `backend/main.py` 在 Windows 下先通过命名 Mutex（`win_window.SingleInstanceGuard`）保证单实例运行——重复启动时直接唤起已有窗口并退出，避免多实例争抢同一 WebView2 缓存目录（仅 `INSTALLER_ALLOW_MULTIPLE=1` 时跳过互斥并按 PID 隔离目录）；随后创建 PyWebView 窗口（Windows 使用 Edge WebView2 + `win_window.NativeWindowController` 一体化无边框窗口，保留原生阴影、缩放与 Aero Snap），通过持久化 `storage_path`（`private_mode=False`）与优先复用固定端口 127.0.0.1:42001 的 PyWebView 内置本地服务加载 `backend/web_dist/index.html`，经由显式薄门面 `bridge.JsApiFacade` 暴露 23 个 RPC 方法给前端，并在 DOM `drop` 事件上读取原生文件路径。启动各阶段耗时以有界 JSONL 写入 `%LOCALAPPDATA%/install_new_apk_hap/startup.log`（`backend/startup_diag.py`）。
 2. 设备刷新调用 `platforms.detect_devices`：各平台驱动**并行**探测；任一平台失败时保留其他平台设备并明确记录原因，且不做“单设备自动选择”。
 3. 安装包扫描为单趟 `os.scandir`，在后台线程执行；APK/HAP 各自按修改时间默认选最新候选。每种包一个 `packages.PackageSlot`；前端按索引回报选择，显示文本从不用来反查文件。扫描失败保留上次结果；拖入单个文件时扫描其目录并选中该文件。
 4. 包元数据由 `metadata.loader.PackageLabelLoader` 读取：先返回缓存命中，再优先解析当前选中包，其余候选受控并发、增量回传。结果必须属于最近一次扫描且文件指纹未变才合并；合并只改显示，不改选择。成功结果按“文件指纹 + 基于 manifest/内容 SHA-256 的工具指纹”持久化到配置目录 `metadata_cache.json`，瞬时失败（`invalid` / `limited` / `tool_failed`）不缓存。
 5. 点击安装后冻结设备选择与 APK/HAP 路径并执行一次设备 preflight；仍在线的原选择被恢复，未选择且只剩一台设备时自动选择。preflight 后冻结安装计划（设备、驱动、包、显示名），安装期间刷新设备不影响目标。
-6. 后端状态变化通过 `window.evaluate_js` 推送事件（`devices` / `packages` / `task` / `log` / `toast` / `settings` / `tools` / `window_state` / `logs_cleared`）；前端只渲染事件和 `get_initial_state` 快照，不持有业务真相。后端共享状态由 `InstallerBridge._state_lock` 保护，启动时 `diagnose_tools()` 在后台线程预热。
+6. 后端状态变化在前端就绪后经由异步 WebView2 推送（Windows 下优先走 `CoreWebView2.ExecuteScriptAsync`，其他平台回退 `window.evaluate_js`）向页面广播事件（`devices` / `packages` / `task` / `log` / `toast` / `settings` / `tools` / `window_state` / `logs_cleared`）；页面未加载前及窗口进入关闭阶段后静默跳过推送，前端只渲染事件和 `get_initial_state` 快照，不持有业务真相。自绘标题栏关闭按钮通过延迟投递原生 `WM_CLOSE` 让 JS RPC 安全返回，避免关闭期与 `pythonnet` 卸载竞态。后端共享状态由 `InstallerBridge._state_lock` 保护，启动时 `diagnose_tools()` 在后台线程预热。
 7. 设备任务经 `controller.TaskRunner` 调度：安装、UDID、崩溃日志、APP 日志共用一个任务槽，同一时刻只有一个，均可中止；设备刷新与扫描不占用该槽，最新请求胜出。
 8. 单设备操作（UDID、崩溃日志、APP 日志）与按钮可用性统一用 `controller.resolve_target`：选中一台用该台；未选且只有一台、且上次探测未失败时用那一台。
 
@@ -77,9 +77,10 @@ Windows 配置文件：`%APPDATA%/install_new_apk_hap/app_config.json`。字段�
 
 ## 模块职责
 
-- `backend/main.py`：PyWebView 启动、持久化 WebView2 缓存与固定端口复用、原生拖放绑定、窗口尺寸记忆、CLI 分派。
-- `backend/win_window.py`：Win32 `WM_NCCALCSIZE` 无边框一体化窗口、DPI 工作区尺寸计算、DWM 主题/圆角与自定义图标加载。
-- `backend/bridge.py`：前端显式 RPC 门面 `JsApiFacade`、状态持有与事件推送、后台工具预热、安装/日志/UDID 编排。
+- `backend/main.py`：单实例互斥保护、PyWebView 启动与收尾生命周期、持久化 WebView2 缓存与固定端口复用、原生拖放绑定、窗口尺寸记忆、CLI 分派。
+- `backend/startup_diag.py`：有界 JSONL 启动/关闭分段耗时日志（`%LOCALAPPDATA%/install_new_apk_hap/startup.log`）。
+- `backend/win_window.py`：Windows 命名 Mutex 单实例守卫与已有窗口唤起、Win32 `WM_NCCALCSIZE` 无边框一体化窗口、线程安全 Win32 窗口控制、异步 WebView2 脚本派发、延迟 `WM_CLOSE` 与退场事件解绑、DPI 工作区尺寸计算、DWM 主题/圆角与自定义图标加载。
+- `backend/bridge.py`：前端显式 RPC 门面 `JsApiFacade`、状态持有与就绪/关闭门控的事件推送、后台工具预热、安装/日志/UDID 编排。
 - `backend/controller.py`：`TaskRunner`、`resolve_target`、安装计划冻结与并行/顺序执行。
 - `backend/packages.py`：扫描、`PackageCandidate`、`PackageSlot`、`apk_allow_test`。
 - `backend/config_manager.py`：配置持久化与校验。
@@ -91,4 +92,4 @@ Windows 配置文件：`%APPDATA%/install_new_apk_hap/app_config.json`。字段�
 
 - PR 和 `main` push 在 Windows/Python 3.11 上运行 pytest，并单独构建前端。
 - 后端测试不依赖 GUI；设备命令使用替身，不等同于真机验收。
-- exe 构建先构建前端，打包前校验内置工具；`verify_exe.py` 在无 SDK 环境验证内置工具哈希与元数据读取。
+- exe 构建先构建前端，打包前校验内置工具，并依据 `VERSION` 写入 Windows PE `VSVersionInfo` 版本元信息；`verify_exe.py` 在无 SDK 环境验证内置工具哈希、PE 文件版本号与元数据读取。

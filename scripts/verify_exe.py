@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
+from ctypes import wintypes
 import json
 import os
 from pathlib import Path
@@ -12,6 +14,69 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "vendor" / "metadata-tools" / "windows-x64" / "manifest.json"
+
+
+class _VS_FIXEDFILEINFO(ctypes.Structure):
+    _fields_ = [
+        ("dwSignature", ctypes.c_uint32),
+        ("dwStrucVersion", ctypes.c_uint32),
+        ("dwFileVersionMS", ctypes.c_uint32),
+        ("dwFileVersionLS", ctypes.c_uint32),
+        ("dwProductVersionMS", ctypes.c_uint32),
+        ("dwProductVersionLS", ctypes.c_uint32),
+        ("dwFileFlagsMask", ctypes.c_uint32),
+        ("dwFileFlags", ctypes.c_uint32),
+        ("dwFileOS", ctypes.c_uint32),
+        ("dwFileType", ctypes.c_uint32),
+        ("dwFileSubtype", ctypes.c_uint32),
+        ("dwFileDateMS", ctypes.c_uint32),
+        ("dwFileDateLS", ctypes.c_uint32),
+    ]
+
+
+def read_pe_file_version(exe: Path) -> str | None:
+    """Read Windows PE VS_FIXEDFILEINFO FileVersion (e.g. '1.2.1.0'); returns None on non-Windows."""
+    if os.name != "nt":
+        return None
+    version_dll = ctypes.WinDLL("version", use_last_error=True)
+    get_size = version_dll.GetFileVersionInfoSizeW
+    get_size.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+    get_size.restype = wintypes.DWORD
+
+    get_info = version_dll.GetFileVersionInfoW
+    get_info.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+    get_info.restype = wintypes.BOOL
+
+    query_value = version_dll.VerQueryValueW
+    query_value.argtypes = [
+        ctypes.c_void_p,
+        wintypes.LPCWSTR,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.UINT),
+    ]
+    query_value.restype = wintypes.BOOL
+
+    handle = wintypes.DWORD(0)
+    size = int(get_size(str(exe), ctypes.byref(handle)))
+    if size <= 0:
+        return None
+    buf = ctypes.create_string_buffer(size)
+    if not get_info(str(exe), 0, size, buf):
+        return None
+    ptr = ctypes.c_void_p()
+    length = wintypes.UINT(0)
+    if not query_value(buf, "\\", ctypes.byref(ptr), ctypes.byref(length)):
+        return None
+    if not ptr.value or length.value < ctypes.sizeof(_VS_FIXEDFILEINFO):
+        return None
+    fixed = ctypes.cast(ptr, ctypes.POINTER(_VS_FIXEDFILEINFO)).contents
+    if fixed.dwSignature != 0xFEEF04BD:
+        return None
+    major = (fixed.dwFileVersionMS >> 16) & 0xFFFF
+    minor = fixed.dwFileVersionMS & 0xFFFF
+    patch = (fixed.dwFileVersionLS >> 16) & 0xFFFF
+    build = fixed.dwFileVersionLS & 0xFFFF
+    return f"{major}.{minor}.{patch}.{build}"
 
 
 def print_summary_json(summary: dict, stream=None) -> None:
@@ -67,6 +132,17 @@ def main() -> None:
                 f"Embedded VERSION mismatch in isolated EXE: expected {expected_version!r}, got {env_report.get('version')!r}"
             )
 
+        pe_file_version = read_pe_file_version(exe)
+        if os.name == "nt":
+            ver_parts = [p for p in expected_version.lstrip("vV").split(".") if p]
+            while len(ver_parts) < 4:
+                ver_parts.append("0")
+            expected_pe = ".".join(ver_parts[:4])
+            if pe_file_version != expected_pe:
+                raise SystemExit(
+                    f"Windows PE FileVersion mismatch in isolated EXE: expected {expected_pe!r}, got {pe_file_version!r}"
+                )
+
         # Exercise the bundled tools on real compiled fixtures, as v0.10 did.
         fixtures = ROOT / "tests" / "fixtures" / "package_labels"
         labels_json = tmp_dir / "labels.json"
@@ -101,6 +177,7 @@ def main() -> None:
             "exe": str(exe),
             "size_bytes": exe.stat().st_size,
             "version": env_report.get("version"),
+            "pe_file_version": pe_file_version,
             "web_dist_ready": env_report.get("web_dist_ready"),
             "webview_available": env_report.get("webview_available"),
             "webview_js_ready": env_report.get("webview_js_ready"),

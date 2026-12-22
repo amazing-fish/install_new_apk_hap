@@ -6,7 +6,10 @@ from pathlib import Path
 import socket
 import sys
 import tempfile
+import time
 from typing import Optional
+
+_PROCESS_START_PERF = time.perf_counter()
 
 # Ensure `backend/` is importable when invoked as `python backend/main.py`.
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -14,8 +17,11 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from bridge import InstallerBridge, JsApiFacade
+from startup_diag import StartupTracer
 from win_window import (
+    WINDOW_TITLE,
     NativeWindowController,
+    SingleInstanceGuard,
     compute_initial_window_size,
     enable_dpi_awareness,
     theme_background_color,
@@ -40,8 +46,12 @@ def _app_icon_path() -> Optional[Path]:
     return None
 
 
-def _webview_storage_dir() -> str:
+def _webview_storage_dir(*, allow_multiple: bool = False) -> str:
     """Persistent WebView2 profile directory to reuse browser engine & V8 bytecode cache."""
+    if allow_multiple:
+        isolated = Path(tempfile.gettempdir()) / f"install_new_apk_hap_webview2_{os.getpid()}"
+        isolated.mkdir(parents=True, exist_ok=True)
+        return str(isolated)
     if os.name == "nt":
         for var in ("LOCALAPPDATA", "APPDATA"):
             base = os.environ.get(var, "").strip()
@@ -89,97 +99,152 @@ def _bind_native_drop(window, bridge: InstallerBridge) -> None:
         pass
 
 
-def launch_desktop(dev_url: Optional[str] = None, debug: bool = False) -> int:
-    import webview
-
-    enable_dpi_awareness()
-    bridge = InstallerBridge()
-    cfg = bridge.config_manager.data
-    theme = str(cfg.get("theme", "system"))
-    init_width, init_height, min_size = compute_initial_window_size(
-        cfg.get("window_width"),
-        cfg.get("window_height"),
+def launch_desktop(
+    dev_url: Optional[str] = None,
+    debug: bool = False,
+    *,
+    allow_multiple: bool = False,
+    startup_tracer: Optional[StartupTracer] = None,
+    instance_guard: Optional[SingleInstanceGuard] = None,
+) -> int:
+    tracer = startup_tracer or StartupTracer(start_perf=_PROCESS_START_PERF)
+    tracer.mark(
+        "process_entry",
+        frozen=bool(getattr(sys, "frozen", False)),
+        exe=Path(sys.executable).name,
+        dev=bool(dev_url),
+        allow_multiple=bool(allow_multiple),
     )
 
-    if dev_url:
-        target_url = dev_url
-        use_http_server = False
-    else:
-        index_path = _web_dist_index()
-        if not index_path.is_file():
-            raise FileNotFoundError(
-                f"未找到前端构建产物：{index_path}\n"
-                "请先执行 `cd frontend && npm install && npm run build`，或通过 `--dev-url http://localhost:5173` 启动开发模式。"
-            )
-        target_url = str(index_path)
-        use_http_server = True
+    guard: Optional[SingleInstanceGuard] = None
+    if not allow_multiple:
+        guard = instance_guard or SingleInstanceGuard(window_title=WINDOW_TITLE)
+        if not guard.acquire():
+            activated = guard.activate_existing()
+            tracer.mark("single_instance_duplicate", activated=activated)
+            return 0
+        tracer.mark("single_instance_acquired")
 
+    bridge: Optional[InstallerBridge] = None
     window_controller = NativeWindowController()
-    icon_path = _app_icon_path()
-    last_normal_size: list[Optional[tuple[int, int]]] = [None]
+    try:
+        enable_dpi_awareness()
+        bridge = InstallerBridge(
+            on_first_initial_state=lambda: tracer.mark_once("first_rpc_initial_state"),
+        )
+        tracer.set_version(bridge._version)
+        tracer.mark("bridge_initialized")
 
-    window = webview.create_window(
-        title="APK / HAP 安装工具",
-        url=target_url,
-        js_api=JsApiFacade(bridge),
-        width=init_width,
-        height=init_height,
-        min_size=min_size,
-        background_color=theme_background_color(theme),
-        text_select=True,
-    )
-    bridge.attach_window(window)
-    bridge.attach_window_controller(window_controller)
+        cfg = bridge.config_manager.data
+        theme = str(cfg.get("theme", "system"))
+        init_width, init_height, min_size = compute_initial_window_size(
+            cfg.get("window_width"),
+            cfg.get("window_height"),
+        )
 
-    def _on_before_show():
-        window_controller.attach(window, icon_path, theme)
+        if dev_url:
+            target_url = dev_url
+            use_http_server = False
+        else:
+            index_path = _web_dist_index()
+            if not index_path.is_file():
+                raise FileNotFoundError(
+                    f"未找到前端构建产物：{index_path}\n"
+                    "请先执行 `cd frontend && npm install && npm run build`，或通过 `--dev-url http://localhost:5173` 启动开发模式。"
+                )
+            target_url = str(index_path)
+            use_http_server = True
 
-    def _on_loaded():
-        _bind_native_drop(window, bridge)
-        bridge.notify_window_state(window_controller.is_maximized())
+        import webview
 
-    def _on_resized(width, height):
-        if window_controller.is_normal() and isinstance(width, int) and isinstance(height, int):
-            logical_w, logical_h = window_controller.physical_to_logical_size(width, height)
-            if logical_w >= min_size[0] and logical_h >= min_size[1]:
-                last_normal_size[0] = (logical_w, logical_h)
+        tracer.mark("webview_imported")
 
-    def _on_maximized():
-        bridge.notify_window_state(True)
+        icon_path = _app_icon_path()
+        last_normal_size: list[Optional[tuple[int, int]]] = [None]
 
-    def _on_restored():
-        bridge.notify_window_state(False)
+        window = webview.create_window(
+            title=WINDOW_TITLE,
+            url=target_url,
+            js_api=JsApiFacade(bridge),
+            width=init_width,
+            height=init_height,
+            min_size=min_size,
+            background_color=theme_background_color(theme),
+            text_select=True,
+        )
+        bridge.attach_window(window)
+        bridge.attach_window_controller(window_controller)
+        tracer.mark("window_created")
 
-    def _on_closing():
-        if last_normal_size[0] is not None:
-            try:
-                bridge.config_manager.set_window_size(*last_normal_size[0])
-            except Exception:
-                pass
-        bridge.close()
+        def _on_before_show():
+            window_controller.attach(window, icon_path, theme)
+            tracer.mark_once("before_show")
 
-    def _on_closed():
-        bridge.close()
+        def _on_shown():
+            tracer.mark_once("window_shown")
 
-    window.events.before_show += _on_before_show
-    window.events.loaded += _on_loaded
-    window.events.resized += _on_resized
-    window.events.maximized += _on_maximized
-    window.events.restored += _on_restored
-    window.events.closing += _on_closing
-    window.events.closed += _on_closed
+        def _on_loaded():
+            bridge.mark_window_ready()
+            _bind_native_drop(window, bridge)
+            bridge.notify_window_state(window_controller.is_maximized())
+            tracer.mark_once("dom_loaded")
 
-    gui_backend = "edgechromium" if os.name == "nt" else None
-    http_port = _select_http_port() if use_http_server else None
-    webview.start(
-        gui=gui_backend,
-        http_server=use_http_server,
-        http_port=http_port,
-        private_mode=False,
-        storage_path=_webview_storage_dir(),
-        debug=debug,
-    )
-    return 0
+        def _on_resized(width, height):
+            if window_controller.is_normal() and isinstance(width, int) and isinstance(height, int):
+                logical_w, logical_h = window_controller.physical_to_logical_size(width, height)
+                if logical_w >= min_size[0] and logical_h >= min_size[1]:
+                    last_normal_size[0] = (logical_w, logical_h)
+
+        def _on_maximized():
+            bridge.notify_window_state(True)
+
+        def _on_restored():
+            bridge.notify_window_state(False)
+
+        def _on_closing():
+            tracer.mark_once("closing")
+            if last_normal_size[0] is not None:
+                try:
+                    bridge.config_manager.set_window_size(*last_normal_size[0])
+                except Exception:
+                    pass
+            window_controller.begin_closing()
+            bridge.begin_closing()
+
+        def _on_closed():
+            window_controller.begin_closing()
+            bridge.begin_closing()
+
+        window.events.before_show += _on_before_show
+        window.events.shown += _on_shown
+        window.events.loaded += _on_loaded
+        window.events.resized += _on_resized
+        window.events.maximized += _on_maximized
+        window.events.restored += _on_restored
+        window.events.closing += _on_closing
+        window.events.closed += _on_closed
+
+        gui_backend = "edgechromium" if os.name == "nt" else None
+        http_port = _select_http_port() if use_http_server else None
+        storage_path = _webview_storage_dir(allow_multiple=allow_multiple)
+        tracer.mark("webview_start", http_port=http_port, gui=gui_backend)
+        webview.start(
+            gui=gui_backend,
+            http_server=use_http_server,
+            http_port=http_port,
+            private_mode=False,
+            storage_path=storage_path,
+            debug=debug,
+        )
+        tracer.mark("webview_loop_exited")
+        return 0
+    finally:
+        window_controller.begin_closing()
+        if bridge is not None:
+            bridge.close()
+        tracer.mark("shutdown_complete")
+        if guard is not None:
+            guard.release()
 
 
 def main(argv: list[str]) -> int:
@@ -190,6 +255,7 @@ def main(argv: list[str]) -> int:
 
     dev_url = os.environ.get("INSTALLER_DEV_URL", "").strip() or None
     debug = os.environ.get("INSTALLER_DEBUG", "") == "1"
+    allow_multiple = os.environ.get("INSTALLER_ALLOW_MULTIPLE", "") == "1"
     i = 1
     while i < len(argv):
         arg = argv[i]
@@ -203,7 +269,7 @@ def main(argv: list[str]) -> int:
             continue
         i += 1
 
-    return launch_desktop(dev_url=dev_url, debug=debug)
+    return launch_desktop(dev_url=dev_url, debug=debug, allow_multiple=allow_multiple)
 
 
 if __name__ == "__main__":
