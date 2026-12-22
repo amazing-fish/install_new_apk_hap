@@ -1,5 +1,14 @@
 # 变更记录
 
+## v1.2.1 - bugfix
+
+修复 Harmony HAP 安装失败但 `hdc` 返回退出码 `0` 时仍误报安装成功的问题（#111 / #112）。
+
+### 修复
+
+- **识别 `hdc` `[Info]... msg:` 行内失败标记**：在 `backend/platforms/base.py` 新增 `_HDC_INFO_MSG_PREFIX`（贪婪匹配绑定最后一个 `msg:`，防止路径片段伪造失败），当退出码为 `0` 且 `stdout` / `stderr` 中 `[Info]... msg:` 后的消息体命中 `INSTALL_FAILURE_MARKERS`（如 `error: failed to install bundle. code:9568423 ...` 或 `[Fail]...`）时判定为安装失败，并保留完整原始诊断行。
+- **回归测试与文档同步**：在 `tests/test_install_result_logging.py` 补充匿名化路径的 `[Info]... msg:` 失败、诊断行保留以及路径包含标记但最终成功的防误报用例，同步更新 `docs/anchor.md`。
+
 ## v1.2.0 - perf / ui
 
 合入经独立分支实机验收的启动速度优化、Win32 一体化无边框窗口与日志交互增强（#101 / #109），在保留 `v1.1.0` Android 双应用 APP 日志支持的基础上完成全面性能与桌面质感升级。
