@@ -170,3 +170,112 @@ def test_onefile_zip_rejects_tampered_binary_hash(monkeypatch, tmp_path):
 
     with pytest.raises(ValueError, match='SHA-256 mismatch'):
         tools.bundled_tools_directory()
+
+
+def _write_device_tools_zip(zip_path, *, corrupt_hash: bool = False):
+    import hashlib
+    import json
+    import zipfile
+
+    files_data = {
+        'adb.exe': b'fake-adb-binary-payload',
+        'AdbWinApi.dll': b'fake-adb-win-api',
+        'AdbWinUsbApi.dll': b'fake-adb-win-usb-api',
+        'ADB-NOTICE.txt': b'adb notice',
+        'hdc.exe': b'fake-hdc-binary-payload',
+        'libusb_shared.dll': b'fake-libusb',
+        'HDC-NOTICE.txt': b'hdc notice',
+    }
+    hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files_data.items()}
+    if corrupt_hash:
+        hashes['hdc.exe'] = 'f' * 64
+    manifest = json.dumps({'schema_version': 1, 'platform': 'windows-x64', 'files': hashes}).encode('utf-8')
+    with zipfile.ZipFile(zip_path, 'w') as archive:
+        for name, data in files_data.items():
+            archive.writestr(name, data)
+        archive.writestr('manifest.json', manifest)
+    return files_data
+
+
+def _clear_device_env(monkeypatch, tmp_path):
+    for key in (
+        'ADB_EXECUTABLE', 'ANDROID_SDK_ROOT', 'ANDROID_HOME',
+        'HDC_EXECUTABLE', 'HDC_PATH', 'DEVECO_SDK_HOME',
+        'LOCALAPPDATA', 'APPDATA', 'ProgramFiles', 'ProgramFiles(x86)',
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv('PATH', str(tmp_path / 'empty-path'))
+
+
+def test_device_tools_zip_lazily_extracts_repairs_and_rejects_tamper(monkeypatch, tmp_path):
+    meipass = tmp_path / 'mei_dev'
+    meipass.mkdir()
+    _write_device_tools_zip(meipass / 'device_tools.zip')
+    cache_root = tmp_path / 'dev_cache'
+    cache_root.mkdir()
+    _clear_device_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(sys, '_MEIPASS', str(meipass), raising=False)
+    monkeypatch.setattr(tools, '_persistent_tools_cache_root', lambda subdir='package_tools', temp_dirname='t': cache_root)
+
+    first = tools.bundled_device_tools_directory()
+    assert first is not None and first.parent == cache_root
+    assert (first / 'adb.exe').is_file()
+    assert (first / 'hdc.exe').is_file()
+
+    (first / 'hdc.exe').write_bytes(b'corrupted')
+    repaired = tools.bundled_device_tools_directory()
+    assert repaired == first
+    assert (repaired / 'hdc.exe').read_bytes() == b'fake-hdc-binary-payload'
+
+    bad_mei = tmp_path / 'mei_bad_dev'
+    bad_mei.mkdir()
+    _write_device_tools_zip(bad_mei / 'device_tools.zip', corrupt_hash=True)
+    monkeypatch.setattr(sys, '_MEIPASS', str(bad_mei), raising=False)
+    with pytest.raises(tools.HdcError, match='SHA-256 mismatch'):
+        tools._fallback_device_tool('hdc.exe', tools.HdcError)
+
+
+def test_frozen_prefers_host_tools_without_extracting_device_tools_zip(monkeypatch, tmp_path):
+    import os
+
+    meipass = tmp_path / 'mei_host'
+    meipass.mkdir()
+    _write_device_tools_zip(meipass / 'device_tools.zip')
+    host_dir = tmp_path / 'host_bin'
+    host_dir.mkdir()
+    host_adb = executable_fixture(host_dir / ('adb.exe' if os.name == 'nt' else 'adb'))
+    host_hdc = executable_fixture(host_dir / ('hdc.exe' if os.name == 'nt' else 'hdc'))
+
+    _clear_device_env(monkeypatch, tmp_path)
+    monkeypatch.setenv('PATH', str(host_dir))
+    monkeypatch.setattr(sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(sys, '_MEIPASS', str(meipass), raising=False)
+    extracted = []
+    monkeypatch.setattr(tools, 'bundled_device_tools_directory', lambda: extracted.append(True) or None)
+
+    assert tools.resolve_adb() == tools.ToolResolution(str(host_adb.resolve()), 'system')
+    assert tools.resolve_hdc() == tools.ToolResolution(str(host_hdc.resolve()), 'system')
+    assert extracted == []
+
+
+def test_frozen_falls_back_to_bundled_device_tools_in_zero_env(monkeypatch, tmp_path):
+    import os
+
+    meipass = tmp_path / 'mei_zero'
+    meipass.mkdir()
+    _write_device_tools_zip(meipass / 'device_tools.zip')
+    cache_root = tmp_path / 'zero_cache'
+    cache_root.mkdir()
+    _clear_device_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(sys, '_MEIPASS', str(meipass), raising=False)
+    monkeypatch.setattr(tools, '_persistent_tools_cache_root', lambda subdir='package_tools', temp_dirname='t': cache_root)
+    if os.name != 'nt':
+        # Test source/resolution using matching executable names on POSIX.
+        monkeypatch.setattr(tools, 'executable_name', lambda stem: f'{stem}.exe')
+
+    adb_res = tools.resolve_adb()
+    hdc_res = tools.resolve_hdc()
+    assert adb_res.source == 'bundled' and adb_res.path.endswith('adb.exe')
+    assert hdc_res.source == 'bundled' and hdc_res.path.endswith('hdc.exe')

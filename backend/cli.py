@@ -11,7 +11,12 @@ from pathlib import Path
 import shutil
 import sys
 
-from infra.tools import bundled_tools_directory, diagnose_tools, resolve_metadata_tools
+from infra.tools import (
+    bundled_device_tools_directory,
+    bundled_tools_directory,
+    diagnose_tools,
+    resolve_metadata_tools,
+)
 from metadata import read_package_label
 
 
@@ -52,9 +57,12 @@ def run_cli(arguments: list[str]) -> int:
     if args.env_check:
         if args.packages:
             parser.error("--env-check takes no package paths")
+        bundled_meta = bundled_tools_directory()
+        bundled_device = bundled_device_tools_directory()
         payload = {
             "tools": diagnose_tools(),
-            "bundled_directory": str(bundled_tools_directory()) if bundled_tools_directory() else None,
+            "bundled_directory": str(bundled_meta) if bundled_meta else None,
+            "bundled_device_directory": str(bundled_device) if bundled_device else None,
             "version": _read_version(),
             "web_dist_ready": _web_dist_index().is_file(),
             "webview_available": importlib.util.find_spec("webview") is not None
@@ -71,6 +79,16 @@ def run_cli(arguments: list[str]) -> int:
         args.tool_notices.mkdir(parents=True, exist_ok=False)
         for name in ("AAPT2-NOTICE.txt", "RESTOOL-NOTICE.txt", "manifest.json"):
             shutil.copyfile(bundled / name, args.tool_notices / name)
+        bundled_device = bundled_device_tools_directory()
+        if bundled_device is not None and bundled_device.is_dir():
+            for src_name, dst_name in (
+                ("ADB-NOTICE.txt", "ADB-NOTICE.txt"),
+                ("HDC-NOTICE.txt", "HDC-NOTICE.txt"),
+                ("manifest.json", "device-tools-manifest.json"),
+            ):
+                src = bundled_device / src_name
+                if src.is_file():
+                    shutil.copyfile(src, args.tool_notices / dst_name)
         return 0
 
     if not args.packages:

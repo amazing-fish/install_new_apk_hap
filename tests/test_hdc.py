@@ -18,6 +18,9 @@ def isolated_hdc(monkeypatch, tmp_path):
     for key in ('HDC_EXECUTABLE', 'HDC_PATH', 'DEVECO_SDK_HOME', 'LOCALAPPDATA', 'APPDATA', 'ProgramFiles', 'ProgramFiles(x86)'):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv('PATH', str(tmp_path / 'empty-path'))
+    hdc.clear_custom_tool_paths()
+    monkeypatch.setattr(hdc, 'bundled_device_tools_directory', lambda: None)
+    monkeypatch.setattr(hdc, '_repo_vendor_device_tools_directory', lambda: None)
 
 
 def tool_at(root):
@@ -39,25 +42,57 @@ def test_resolves_supported_sources_with_spaces(isolated_hdc, monkeypatch, tmp_p
 def test_priority_and_invalid_explicit_path_do_not_fall_back(isolated_hdc, monkeypatch, tmp_path):
     explicit = tool_at(tmp_path / 'explicit')
     directory = tool_at(tmp_path / 'directory')
+    custom = tool_at(tmp_path / 'custom')
     sdk = tool_at(tmp_path / 'sdk/toolchains')
     path = tool_at(tmp_path / 'path')
+    bundled = tool_at(tmp_path / 'bundled')
     monkeypatch.setenv('HDC_EXECUTABLE', str(explicit))
     monkeypatch.setenv('HDC_PATH', str(directory.parent))
+    hdc.set_custom_tool_paths(hdc=str(custom))
     monkeypatch.setenv('DEVECO_SDK_HOME', str(tmp_path / 'sdk'))
     monkeypatch.setenv('PATH', str(path.parent))
-    assert hdc.resolve_hdc_executable() == str(explicit)
+    monkeypatch.setattr(hdc, '_repo_vendor_device_tools_directory', lambda: bundled.parent)
+    assert hdc.resolve_hdc() == hdc.ToolResolution(str(explicit), 'env')
     explicit.unlink()
     with pytest.raises(hdc.HdcError, match='HDC_EXECUTABLE'):
         hdc.resolve_hdc_executable()
     monkeypatch.delenv('HDC_EXECUTABLE')
-    assert hdc.resolve_hdc_executable() == str(directory)
+    assert hdc.resolve_hdc() == hdc.ToolResolution(str(directory), 'env')
     monkeypatch.delenv('HDC_PATH')
-    assert hdc.resolve_hdc_executable() == str(sdk)
+    assert hdc.resolve_hdc() == hdc.ToolResolution(str(custom), 'custom')
+    hdc.set_custom_tool_paths(hdc=str(custom.parent))
+    assert hdc.resolve_hdc() == hdc.ToolResolution(str(custom), 'custom')
+    custom.unlink()
+    with pytest.raises(hdc.HdcError, match='应用设置指定'):
+        hdc.resolve_hdc_executable()
+    hdc.clear_custom_tool_paths()
+    assert hdc.resolve_hdc() == hdc.ToolResolution(str(sdk), 'env')
     sdk.unlink()
     with pytest.raises(hdc.HdcError, match='DEVECO_SDK_HOME'):
         hdc.resolve_hdc_executable()
     monkeypatch.delenv('DEVECO_SDK_HOME')
-    assert hdc.resolve_hdc_executable() == str(path)
+    assert hdc.resolve_hdc() == hdc.ToolResolution(str(path), 'system')
+    monkeypatch.setenv('PATH', str(tmp_path / 'empty-path'))
+    assert hdc.resolve_hdc() == hdc.ToolResolution(str(bundled), 'bundled')
+    assert hdc.resolve_hdc_executable() == str(bundled)
+
+
+def test_diagnose_tools_reports_hdc_source(isolated_hdc, monkeypatch, tmp_path):
+    assert hdc.diagnose_tools()['hdc']['source'] is None
+    bundled = tool_at(tmp_path / 'bundled')
+    monkeypatch.setattr(hdc, '_repo_vendor_device_tools_directory', lambda: bundled.parent)
+    assert hdc.diagnose_tools()['hdc'] == {
+        'available': True, 'path': str(bundled), 'source': 'bundled', 'error': None,
+    }
+    on_path = tool_at(tmp_path / 'path')
+    monkeypatch.setenv('PATH', str(on_path.parent))
+    assert hdc.diagnose_tools()['hdc']['source'] == 'system'
+    custom = tool_at(tmp_path / 'custom')
+    hdc.set_custom_tool_paths(hdc=str(custom))
+    assert hdc.diagnose_tools()['hdc']['source'] == 'custom'
+    explicit = tool_at(tmp_path / 'env')
+    monkeypatch.setenv('HDC_EXECUTABLE', str(explicit))
+    assert hdc.diagnose_tools()['hdc']['source'] == 'env'
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows installation layout')

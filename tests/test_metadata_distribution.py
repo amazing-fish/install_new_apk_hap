@@ -7,6 +7,8 @@ import zipfile
 import pytest
 
 from scripts.build_exe import (
+    DEVICE_TOOLS,
+    REQUIRED_DEVICE_FILES,
     REQUIRED_FILES,
     TOOLS,
     create_package_tools_archive,
@@ -14,6 +16,7 @@ from scripts.build_exe import (
     generate_windows_version_file,
     parse_version_tuple,
     verify_bundle,
+    verify_device_bundle,
 )
 from scripts.verify_exe import print_summary_json, read_pe_file_version
 import cli
@@ -21,6 +24,10 @@ import cli
 
 def test_checked_in_bundle_has_all_pinned_tools_and_notices():
     assert {path.name for path in verify_bundle(TOOLS)} == REQUIRED_FILES | {'manifest.json'}
+
+
+def test_checked_in_device_bundle_has_all_pinned_tools_and_notices():
+    assert {path.name for path in verify_device_bundle(DEVICE_TOOLS)} == REQUIRED_DEVICE_FILES | {'manifest.json'}
 
 
 @pytest.mark.parametrize('fault', ['missing_tool', 'changed_bytes', 'omitted_notice'])
@@ -165,3 +172,66 @@ def test_windows_version_file_and_spec_wiring(tmp_path):
     assert repr(str(ver_path)) in spec_path.read_text(encoding="utf-8")
     if sys.platform != "win32":
         assert read_pe_file_version(ver_path) is None
+
+
+@pytest.mark.parametrize('fault', ['missing_dll', 'changed_bytes', 'omitted_notice'])
+def test_incomplete_or_modified_device_bundle_cannot_be_built(tmp_path, fault):
+    hashes = {}
+    for name in REQUIRED_DEVICE_FILES:
+        content = name.encode()
+        (tmp_path / name).write_bytes(content)
+        hashes[name] = hashlib.sha256(content).hexdigest()
+    if fault == 'missing_dll':
+        (tmp_path / 'libusb_shared.dll').unlink()
+    elif fault == 'changed_bytes':
+        (tmp_path / 'adb.exe').write_bytes(b'wrong executable')
+    else:
+        del hashes['HDC-NOTICE.txt']
+    (tmp_path / 'manifest.json').write_text(json.dumps({
+        'schema_version': 1, 'platform': 'windows-x64', 'files': hashes,
+    }))
+    with pytest.raises(ValueError):
+        verify_device_bundle(tmp_path)
+
+
+def test_spec_includes_device_tools_archive_and_notices_export_both(monkeypatch, tmp_path):
+    files = verify_bundle(TOOLS)
+    device_files = verify_device_bundle(DEVICE_TOOLS)
+    archive_path = create_package_tools_archive(files, tmp_path / "package_tools.zip")
+    device_archive_path = create_package_tools_archive(device_files, tmp_path / "device_tools.zip")
+    with zipfile.ZipFile(device_archive_path, "r") as zf:
+        assert set(zf.namelist()) == REQUIRED_DEVICE_FILES | {"manifest.json"}
+
+    spec_path = generate_pyinstaller_spec(
+        spec_path=tmp_path / "app_dev.spec",
+        tools_archive=archive_path,
+        device_tools_archive=device_archive_path,
+        icon_path=tmp_path / "missing.ico",
+    )
+    spec_text = spec_path.read_text(encoding="utf-8")
+    assert "package_tools.zip" in spec_text
+    assert "device_tools.zip" in spec_text
+
+    # Dual notice export via --tool-notices
+    root = tmp_path / "frozen_dual"
+    meta_dir = root / "package_tools"
+    dev_dir = root / "device_tools"
+    meta_dir.mkdir(parents=True)
+    dev_dir.mkdir(parents=True)
+    for name in ("AAPT2-NOTICE.txt", "RESTOOL-NOTICE.txt", "manifest.json"):
+        (meta_dir / name).write_bytes(f"meta-{name}".encode())
+    for name in ("ADB-NOTICE.txt", "HDC-NOTICE.txt", "manifest.json"):
+        (dev_dir / name).write_bytes(f"dev-{name}".encode())
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(root), raising=False)
+    out = tmp_path / "dual_notices"
+    assert cli.run_cli(["--tool-notices", str(out)]) == 0
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == {
+        "AAPT2-NOTICE.txt": b"meta-AAPT2-NOTICE.txt",
+        "RESTOOL-NOTICE.txt": b"meta-RESTOOL-NOTICE.txt",
+        "manifest.json": b"meta-manifest.json",
+        "ADB-NOTICE.txt": b"dev-ADB-NOTICE.txt",
+        "HDC-NOTICE.txt": b"dev-HDC-NOTICE.txt",
+        "device-tools-manifest.json": b"dev-manifest.json",
+    }

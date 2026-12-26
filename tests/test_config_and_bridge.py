@@ -456,6 +456,7 @@ def test_js_api_facade_exposes_only_explicit_rpc_methods(tmp_path: Path):
             "fetch_app_log",
             "open_path_in_explorer",
             "choose_log_output_dir",
+            "choose_tool_executable",
             "update_settings",
             "diagnose_environment",
             "clear_logs",
@@ -466,7 +467,7 @@ def test_js_api_facade_exposes_only_explicit_rpc_methods(tmp_path: Path):
             "window_close",
         ])
         assert public_attrs == expected
-        assert len(public_attrs) == 23
+        assert len(public_attrs) == 24
     finally:
         bridge.close()
 
@@ -580,6 +581,63 @@ def test_bridge_app_logs_support_android_and_reject_mismatched_platform(tmp_path
         toasts = [p for et, p in emitted if et == "toast"]
         assert toasts[-1]["title"] == "乾崑日志已打包"
         assert toasts[-1]["actionPath"] == str(zip_file)
+    finally:
+        bridge.close()
+
+
+def test_open_file_dialog_type_supports_pywebview_5_and_6():
+    from bridge import _open_file_dialog_type
+
+    v6 = types.SimpleNamespace(FileDialog=types.SimpleNamespace(OPEN="open-v6"))
+    v5 = types.SimpleNamespace(OPEN_DIALOG="open-v5")
+    assert _open_file_dialog_type(v6) == "open-v6"
+    assert _open_file_dialog_type(v5) == "open-v5"
+
+
+def test_bridge_loads_and_updates_custom_tool_paths(tmp_path: Path, monkeypatch):
+    from infra import tools
+
+    adb_bin = tmp_path / ("adb.exe" if os.name == "nt" else "adb")
+    adb_bin.touch()
+    adb_bin.chmod(0o755)
+    hdc_bin = tmp_path / ("hdc.exe" if os.name == "nt" else "hdc")
+    hdc_bin.touch()
+    hdc_bin.chmod(0o755)
+
+    monkeypatch.delenv("ADB_EXECUTABLE", raising=False)
+    monkeypatch.delenv("HDC_EXECUTABLE", raising=False)
+    monkeypatch.delenv("HDC_PATH", raising=False)
+    monkeypatch.delenv("DEVECO_SDK_HOME", raising=False)
+
+    cfg_path = tmp_path / "cfg.json"
+    cfg_path.write_text(json.dumps({"adb_path": str(adb_bin)}), encoding="utf-8")
+
+    emitted: list[tuple[str, dict]] = []
+    bridge = InstallerBridge(
+        config_path=cfg_path,
+        emit=lambda et, p: emitted.append((et, p)),
+        auto_start=False,
+    )
+    try:
+        assert tools.get_custom_tool_paths()["adb"] == str(adb_bin)
+        state = bridge.get_initial_state()
+        assert state["settings"]["adbPath"] == str(adb_bin)
+        assert state["tools"]["adb"]["source"] == "custom"
+
+        refreshed = []
+        monkeypatch.setattr(bridge, "refresh_devices", lambda include_packages=False: refreshed.append(True) or {"ok": True})
+
+        res = bridge.update_settings({"hdcPath": str(hdc_bin)})
+        assert res["ok"] is True
+        assert res["settings"]["hdcPath"] == str(hdc_bin)
+        assert res["tools"]["hdc"]["source"] == "custom"
+        assert res["tools"]["hdc"]["path"] == str(hdc_bin.resolve())
+        assert tools.get_custom_tool_paths()["hdc"] == str(hdc_bin)
+        assert refreshed == [True]
+        assert any(et == "tools" for et, _ in emitted)
+
+        bad = bridge.choose_tool_executable("aapt2")
+        assert bad["ok"] is False
     finally:
         bridge.close()
 

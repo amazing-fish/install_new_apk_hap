@@ -11,7 +11,7 @@ import {
   XCircle,
   Zap,
 } from 'lucide-react';
-import type { AppSettings, ThemeMode, ToolDiagnostic } from '../types';
+import type { AppSettings, ThemeMode, ToolDiagnostic, ToolSource } from '../types';
 
 interface SettingsModalProps {
   open: boolean;
@@ -20,6 +20,7 @@ interface SettingsModalProps {
   onClose: () => void;
   onUpdateSettings: (updates: Partial<AppSettings>) => void;
   onChooseLogDir: () => void;
+  onChooseToolPath: (tool: 'adb' | 'hdc') => void;
   onRefreshDiagnostics: () => Promise<void>;
 }
 
@@ -30,6 +31,25 @@ const TOOL_LABELS: Record<string, { name: string; role: string }> = {
   restool: { name: 'RestoolV2', role: 'HAP 资源型应用名称解析' },
 };
 
+const SOURCE_BADGES: Record<Exclude<ToolSource, null>, { label: string; className: string }> = {
+  env: {
+    label: '环境变量',
+    className: 'bg-purple-500/10 text-purple-700 border-purple-500/20 dark:text-purple-300',
+  },
+  custom: {
+    label: '自定义',
+    className: 'bg-blue-500/10 text-blue-700 border-blue-500/20 dark:text-blue-300',
+  },
+  system: {
+    label: '本机自动识别',
+    className: 'bg-emerald-500/10 text-emerald-700 border-emerald-500/20 dark:text-emerald-300',
+  },
+  bundled: {
+    label: '内置兜底',
+    className: 'bg-amber-500/10 text-amber-700 border-amber-500/20 dark:text-amber-300',
+  },
+};
+
 export function SettingsModal({
   open,
   settings,
@@ -37,12 +57,23 @@ export function SettingsModal({
   onClose,
   onUpdateSettings,
   onChooseLogDir,
+  onChooseToolPath,
   onRefreshDiagnostics,
 }: SettingsModalProps) {
   const [checking, setChecking] = useState(false);
+  const [adbDraft, setAdbDraft] = useState(settings.adbPath ?? '');
+  const [hdcDraft, setHdcDraft] = useState(settings.hdcPath ?? '');
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  useEffect(() => {
+    setAdbDraft(settings.adbPath ?? '');
+  }, [settings.adbPath, open]);
+
+  useEffect(() => {
+    setHdcDraft(settings.hdcPath ?? '');
+  }, [settings.hdcPath, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -262,22 +293,105 @@ export function SettingsModal({
               {Object.entries(TOOL_LABELS).map(([key, meta]) => {
                 const info = tools[key];
                 const ok = info?.available ?? false;
+                const badge = ok && info?.source ? SOURCE_BADGES[info.source] : null;
+                const isConfigurable = key === 'adb' || key === 'hdc';
+                const savedPath = key === 'adb' ? settings.adbPath ?? '' : settings.hdcPath ?? '';
+                const draft = key === 'adb' ? adbDraft : hdcDraft;
+                const setDraft = key === 'adb' ? setAdbDraft : setHdcDraft;
+                const commitCustomPath = (raw: string) => {
+                  const trimmed = raw.trim();
+                  if (trimmed === savedPath.trim()) {
+                    setDraft(savedPath);
+                    return;
+                  }
+                  onUpdateSettings(key === 'adb' ? { adbPath: trimmed } : { hdcPath: trimmed });
+                };
+                const envVarHint = key === 'adb' ? 'ADB_EXECUTABLE' : 'HDC_EXECUTABLE / HDC_PATH / DEVECO_SDK_HOME';
                 return (
-                  <div key={key} className="flex items-start gap-2.5 px-3 py-2.5">
-                    {ok ? (
-                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
-                    ) : (
-                      <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[12.5px] font-semibold text-[var(--ink-primary)]">{meta.name}</span>
-                        <span className="text-[11px] text-[var(--ink-muted)]">{meta.role}</span>
+                  <div key={key} className="space-y-2 px-3 py-2.5">
+                    <div className="flex items-start gap-2.5">
+                      {ok ? (
+                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
+                      ) : (
+                        <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[12.5px] font-semibold text-[var(--ink-primary)]">{meta.name}</span>
+                            {badge && (
+                              <span
+                                className={`rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none ${badge.className}`}
+                              >
+                                {badge.label}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[11px] text-[var(--ink-muted)]">{meta.role}</span>
+                        </div>
+                        <p className="font-mono-code mt-0.5 break-all text-[11px] text-[var(--ink-secondary)]">
+                          {ok ? info?.path : info?.error || '未检测到'}
+                        </p>
                       </div>
-                      <p className="font-mono-code mt-0.5 break-all text-[11px] text-[var(--ink-secondary)]">
-                        {ok ? info?.path : info?.error || '未检测到'}
-                      </p>
                     </div>
+
+                    {isConfigurable && (
+                      <div className="space-y-1 pl-6.5">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={draft}
+                            onChange={(e) => setDraft(e.target.value)}
+                            onBlur={() => commitCustomPath(draft)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                commitCustomPath(draft);
+                              }
+                            }}
+                            placeholder="自动识别（找不到时使用内置兜底）"
+                            className="font-mono-code h-7 min-w-0 flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-card)] px-2 text-[11px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-blue-500 focus:outline-none"
+                          />
+                          {draft.trim() !== savedPath.trim() && (
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => commitCustomPath(draft)}
+                              className="h-7 shrink-0 rounded-md bg-blue-600 px-2 text-[11px] font-medium text-white hover:bg-blue-700 cursor-pointer"
+                            >
+                              保存
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onChooseToolPath(key)}
+                            className="flex h-7 shrink-0 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-card)] px-2 text-[11px] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+                          >
+                            <FolderOpen className="h-3 w-3 text-blue-600 dark:text-blue-400" />
+                            <span>浏览</span>
+                          </button>
+                          {savedPath && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDraft('');
+                                onUpdateSettings(key === 'adb' ? { adbPath: '' } : { hdcPath: '' });
+                              }}
+                              title="清除自定义路径，恢复自动识别与内置兜底"
+                              className="flex h-7 shrink-0 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-card)] px-2 text-[11px] font-medium text-blue-600 hover:bg-blue-500/10 dark:text-blue-400 cursor-pointer"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              <span>恢复自动</span>
+                            </button>
+                          )}
+                        </div>
+                        {info?.source === 'env' && (
+                          <p className="text-[10.5px] text-[var(--ink-muted)]">
+                            当前由环境变量 {envVarHint} 覆盖，优先级高于应用设置
+                          </p>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}

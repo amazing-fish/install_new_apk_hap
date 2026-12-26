@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "platform": "windows-x64",
+  "tools": {
+    "adb": {
+      "version": "37.0.3",
+      "source": "https://dl.google.com/android/repository/platform-tools-latest-windows.zip",
+      "archive": "platform-tools-latest-windows.zip",
+      "members": [
+        "platform-tools/adb.exe",
+        "platform-tools/AdbWinApi.dll",
+        "platform-tools/AdbWinUsbApi.dll"
+      ],
+      "notice": "ADB-NOTICE.txt",
+      "note": "Pinned version URL platform-tools_r37.0.3-windows.zip returned HTTP 404; integrity is locked via SHA-256 hashes below."
+    },
+    "hdc": {
+      "version": "6.1.0.31 (Ver: 3.0.0b, API 23 Release)",
+      "source": "https://repo.huaweicloud.com/openharmony/os/6.1-Release/ohos-sdk-windows_linux-public.tar.gz",
+      "archive": "toolchains-windows-x64-6.1.0.31-Release.zip",
+      "members": [
+        "toolchains/hdc.exe",
+        "toolchains/libusb_shared.dll"
+      ],
+      "notice": "HDC-NOTICE.txt",
+      "upstream_source": "https://github.com/openharmony/developtools_hdc",
+      "license_evidence": "The toolchains NOTICE explicitly lists /toolchains/hdc.exe (Apache-2.0) and /toolchains/libusb_shared.dll (LGPL-2.1, dynamically linked unmodified). The full toolchains NOTICE is retained byte-for-byte."
+    }
+  },
+  "files": {
+    "ADB-NOTICE.txt": "50ba5419a9e1f9e1236dec2aabb18c0a179d225e29155567c9b0baf2fc94a302",
+    "AdbWinApi.dll": "ed20abfb8b423029a2278d3947c1a1235774afd1b0e0e08405591e6f1d237a49",
+    "AdbWinUsbApi.dll": "ac658211ac7991ce581f4f2efff86358abdca8eb1bc0f38d7686cbf4215f7c1f",
+    "HDC-NOTICE.txt": "45664d1a732d46d69a576887ce2483bb8174f46959a9afd453ad3c28381cc6f4",
+    "adb.exe": "bae5ce98846b19caa74a34900850caa8b21d01976932b2ad83baeb5de5651aee",
+    "hdc.exe": "0083c458f698c1f7e018fe845177f16716c146aadcb442b60ad996eb5b2f5560",
+    "libusb_shared.dll": "cbba1afa0c78fa39eb44c51aabb9ae93a146a9d515428b33dc2307373523e92a"
+  }
+}

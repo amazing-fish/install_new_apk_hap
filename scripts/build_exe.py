@@ -19,6 +19,16 @@ WEB_DIST = ROOT / "backend" / "web_dist"
 APP_ICON = ROOT / "backend" / "assets" / "app_icon.ico"
 TOOLS = ROOT / "vendor" / "metadata-tools" / "windows-x64"
 REQUIRED_FILES = {"aapt2.exe", "restool.exe", "AAPT2-NOTICE.txt", "RESTOOL-NOTICE.txt"}
+DEVICE_TOOLS = ROOT / "vendor" / "device-tools" / "windows-x64"
+REQUIRED_DEVICE_FILES = {
+    "adb.exe",
+    "AdbWinApi.dll",
+    "AdbWinUsbApi.dll",
+    "ADB-NOTICE.txt",
+    "hdc.exe",
+    "libusb_shared.dll",
+    "HDC-NOTICE.txt",
+}
 
 EXCLUDED_MODULES = [
     "tkinter",
@@ -57,19 +67,27 @@ EXCLUDED_MODULES = [
 ]
 
 
-def verify_bundle(directory: Path) -> list[Path]:
+def _verify_tools_bundle(directory: Path, required_files: set[str], label: str) -> list[Path]:
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     if (
         manifest.get("schema_version") != 1
         or manifest.get("platform") != "windows-x64"
-        or set(manifest.get("files", {})) != REQUIRED_FILES
+        or set(manifest.get("files", {})) != required_files
     ):
-        raise ValueError("Incomplete or unsupported metadata tools manifest")
+        raise ValueError(f"Incomplete or unsupported {label} manifest")
     for name, expected in manifest["files"].items():
         path = directory / name
         if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
-            raise ValueError(f"Metadata tool file missing or SHA-256 mismatch: {name}")
-    return [directory / name for name in sorted(REQUIRED_FILES | {"manifest.json"})]
+            raise ValueError(f"{label} file missing or SHA-256 mismatch: {name}")
+    return [directory / name for name in sorted(required_files | {"manifest.json"})]
+
+
+def verify_bundle(directory: Path) -> list[Path]:
+    return _verify_tools_bundle(directory, REQUIRED_FILES, "Metadata tool")
+
+
+def verify_device_bundle(directory: Path = DEVICE_TOOLS) -> list[Path]:
+    return _verify_tools_bundle(directory, REQUIRED_DEVICE_FILES, "Device tool")
 
 
 def create_package_tools_archive(files: list[Path], output_zip: Path) -> Path:
@@ -156,6 +174,7 @@ def generate_pyinstaller_spec(
     tools_archive: Path,
     icon_path: Path,
     version_file: Path | None = None,
+    device_tools_archive: Path | None = None,
 ) -> Path:
     """Write a trimmed PyInstaller onefile spec keeping WebView2 runtime loaders and JS bridge intact."""
     spec_path.parent.mkdir(parents=True, exist_ok=True)
@@ -164,6 +183,8 @@ def generate_pyinstaller_spec(
         (str(ROOT / "VERSION"), "."),
         (str(tools_archive), "."),
     ]
+    if device_tools_archive is not None:
+        datas.append((str(device_tools_archive), "."))
     if icon_path.is_file():
         datas.append((str(icon_path), "assets"))
 
@@ -241,6 +262,7 @@ def main() -> None:
     args = parser.parse_args()
 
     files = verify_bundle(TOOLS)
+    device_files = verify_device_bundle(DEVICE_TOOLS)
     if os.name != "nt" or struct.calcsize("P") != 8:
         raise SystemExit("Build with 64-bit Python on Windows")
 
@@ -250,6 +272,7 @@ def main() -> None:
         raise SystemExit(f"--skip-frontend specified but {WEB_DIST / 'index.html'} is missing")
 
     tools_archive = create_package_tools_archive(files, ROOT / "build" / "package_tools.zip")
+    device_tools_archive = create_package_tools_archive(device_files, ROOT / "build" / "device_tools.zip")
     version_str = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     version_file = generate_windows_version_file(
         version_str,
@@ -258,6 +281,7 @@ def main() -> None:
     spec_path = generate_pyinstaller_spec(
         spec_path=ROOT / "build" / "install_new_apk_hap.spec",
         tools_archive=tools_archive,
+        device_tools_archive=device_tools_archive,
         icon_path=APP_ICON,
         version_file=version_file,
     )

@@ -49,7 +49,9 @@ installer/
 │   ├── platforms/            # Android (ADB) / Harmony (HDC) 平台驱动与并发探测
 │   └── metadata/             # 安全解析边界、APK/HAP 解析、持久化缓存与优先并发加载器
 ├── frontend/                 # React 19 + TypeScript + Vite + Tailwind CSS v4 前端
-├── vendor/metadata-tools/    # 内置 Windows x64 AAPT2 & RestoolV2 及上游 NOTICE
+├── vendor/
+│   ├── metadata-tools/       # 内置 Windows x64 AAPT2 & RestoolV2 及上游 NOTICE
+│   └── device-tools/         # 内置 Windows x64 ADB & HDC 兜底包及上游 NOTICE
 ├── scripts/                  # Windows 单文件 EXE 构建与隔离环境验证脚本
 └── tests/                    # pytest 自动化测试套件
 ```
@@ -101,10 +103,12 @@ python backend/main.py --dev-url http://localhost:5173 --debug
 
 | 工具 | 显式覆盖环境变量 | 自动探测顺序 |
 | --- | --- | --- |
-| **ADB** | `ADB_EXECUTABLE` | `PATH` → `ANDROID_SDK_ROOT` / `ANDROID_HOME` → `%LOCALAPPDATA%\Android\Sdk\platform-tools` |
-| **HDC** | `HDC_EXECUTABLE` / `HDC_PATH` / `DEVECO_SDK_HOME` | `PATH` → 常见 Huawei / DevEco SDK 安装目录 |
-| **AAPT2** | `AAPT2_EXECUTABLE` | 打包内置工具 → `PATH` / Android SDK `build-tools` → 仓库内置 `vendor/` |
-| **RestoolV2** | `RESTOOL_EXECUTABLE` | 打包内置工具 → `PATH` / HDC 同目录 → 仓库内置 `vendor/` |
+| **ADB** | `ADB_EXECUTABLE` | 环境变量 → 应用设置自定义路径 → `PATH` → `ANDROID_SDK_ROOT` / `ANDROID_HOME` → `%LOCALAPPDATA%\Android\Sdk\platform-tools` → 内置 `device_tools.zip` / `vendor/device-tools/` 兜底 |
+| **HDC** | `HDC_EXECUTABLE` / `HDC_PATH` / `DEVECO_SDK_HOME` | `HDC_EXECUTABLE`/`HDC_PATH` → 应用设置自定义路径 → `DEVECO_SDK_HOME` → `PATH` → 常见 Huawei / DevEco SDK 安装目录 → 内置 `device_tools.zip` / `vendor/device-tools/` 兜底 |
+| **AAPT2** | `AAPT2_EXECUTABLE` | 打包内置工具 → `PATH` / Android SDK `build-tools` → 仓库内置 `vendor/metadata-tools/` |
+| **RestoolV2** | `RESTOOL_EXECUTABLE` | 打包内置工具 → `PATH` / HDC 同目录 → 仓库内置 `vendor/metadata-tools/` |
+
+> 说明：与元数据工具不同，`ADB` / `HDC` 采用**「本机优先、内置兜底」**策略——若本机已安装 Android SDK / DevEco Studio，则优先复用本机同版本工具，避免后台 daemon/server 版本互杀；若在零环境 Windows 电脑上未检测到本机工具，则自动懒解压内置 `device_tools.zip` 到持久化目录开箱即用。同时支持在「设置与工具链诊断」中手动指定或恢复默认路径，并显示当前生效来源（环境变量 / 自定义 / 本机自动识别 / 内置兜底）。
 
 ---
 
