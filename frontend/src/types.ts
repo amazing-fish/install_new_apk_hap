@@ -73,13 +73,18 @@ export interface AppSettings {
   theme: ThemeMode;
   logOutputDir: string;
   defaultLogOutputDir: string;
+  adbPath: string;
+  hdcPath: string;
   parallelInstall: boolean;
   maxConcurrency: number;
 }
 
+export type ToolSource = 'env' | 'custom' | 'system' | 'bundled' | null;
+
 export interface ToolDiagnostic {
   available: boolean;
   path: string | null;
+  source?: ToolSource;
   error: string | null;
 }
 

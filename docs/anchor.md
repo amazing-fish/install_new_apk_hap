@@ -4,7 +4,7 @@
 
 ## 核心流程
 
-1. `backend/main.py` 在 Windows 下先通过命名 Mutex（`win_window.SingleInstanceGuard`）保证单实例运行——重复启动时直接唤起已有窗口并退出，避免多实例争抢同一 WebView2 缓存目录（仅 `INSTALLER_ALLOW_MULTIPLE=1` 时跳过互斥并按 PID 隔离目录）；随后创建 PyWebView 窗口（Windows 使用 Edge WebView2 + `win_window.NativeWindowController` 一体化无边框窗口，保留原生阴影、缩放与 Aero Snap），通过持久化 `storage_path`（`private_mode=False`）与优先复用固定端口 127.0.0.1:42001 的 PyWebView 内置本地服务加载 `backend/web_dist/index.html`，经由显式薄门面 `bridge.JsApiFacade` 暴露 23 个 RPC 方法给前端，并在 DOM `drop` 事件上读取原生文件路径。启动各阶段耗时以有界 JSONL 写入 `%LOCALAPPDATA%/install_new_apk_hap/startup.log`（`backend/startup_diag.py`）。
+1. `backend/main.py` 在 Windows 下先通过命名 Mutex（`win_window.SingleInstanceGuard`）保证单实例运行——重复启动时直接唤起已有窗口并退出，避免多实例争抢同一 WebView2 缓存目录（仅 `INSTALLER_ALLOW_MULTIPLE=1` 时跳过互斥并按 PID 隔离目录）；随后创建 PyWebView 窗口（Windows 使用 Edge WebView2 + `win_window.NativeWindowController` 一体化无边框窗口，保留原生阴影、缩放与 Aero Snap），通过持久化 `storage_path`（`private_mode=False`）与优先复用固定端口 127.0.0.1:42001 的 PyWebView 内置本地服务加载 `backend/web_dist/index.html`，经由显式薄门面 `bridge.JsApiFacade` 暴露 24 个 RPC 方法给前端，并在 DOM `drop` 事件上读取原生文件路径。启动各阶段耗时以有界 JSONL 写入 `%LOCALAPPDATA%/install_new_apk_hap/startup.log`（`backend/startup_diag.py`）。
 2. 设备刷新调用 `platforms.detect_devices`：各平台驱动**并行**探测；任一平台失败时保留其他平台设备并明确记录原因，且不做“单设备自动选择”。
 3. 安装包扫描为单趟 `os.scandir`，在后台线程执行；APK/HAP 各自按修改时间默认选最新候选。每种包一个 `packages.PackageSlot`；前端按索引回报选择，显示文本从不用来反查文件。扫描失败保留上次结果；拖入单个文件时扫描其目录并选中该文件。
 4. 包元数据由 `metadata.loader.PackageLabelLoader` 读取：先返回缓存命中，再优先解析当前选中包，其余候选受控并发、增量回传。结果必须属于最近一次扫描且文件指纹未变才合并；合并只改显示，不改选择。成功结果按“文件指纹 + 基于 manifest/内容 SHA-256 的工具指纹”持久化到配置目录 `metadata_cache.json`，瞬时失败（`invalid` / `limited` / `tool_failed`）不缓存。
@@ -63,7 +63,8 @@
 - 所有外部命令只通过 `infra/process.run` 执行：无控制台窗口、stdin 为空、支持超时/取消/输出上限。默认输出写临时文件；传入 `on_output` 时改为无缓冲读取线程逐行回调（用于安装）。无法启动抛 `ToolLaunchError`。
 - 超时：设备检测/UDID 15 秒，日志拉取 120 秒，安装不设超时但可中止。
 - Android 探测：`adb devices -l`，过滤 `emulator-*`。Harmony 探测：`hdc list targets`。
-- 工具路径统一由 `infra/tools.py` 解析；显式配置无效时直接报错，不静默换用其他工具。
+- 工具路径统一由 `infra/tools.py` 解析；显式配置（环境变量或应用设置自定义路径）无效时直接报错，不静默换用其他工具。
+- `ADB` / `HDC` 采用**「显式覆盖 → 自定义路径 → 本机自动识别 → 内置兜底」**策略：Windows 单文件 exe 将固定版本 `adb`/`hdc` 与运行 DLL/声明单独打包为 `device_tools.zip`（源码运行对应 `vendor/device-tools/windows-x64/`），仅在本机未检测到工具时才按 manifest 摘要懒解压持久化到 `%LOCALAPPDATA%/install_new_apk_hap/device_tools/<hash>/`，避免研发电脑出现 daemon/server 互杀或额外解压。
 
 ## 配置
 
@@ -71,6 +72,7 @@ Windows 配置文件：`%APPDATA%/install_new_apk_hap/app_config.json`。字段�
 
 - `device_names`、`last_scan_dir`（v0.10 起）；
 - `recent_dirs`、`log_output_dir`、`theme`、`parallel_install`、`max_concurrency`（#96 新增，非法值逐字段回退默认）；
+- `adb_path`、`hdc_path`（应用内自定义 ADB / HDC 路径，留空时走本机自动识别与内置兜底）；
 - `window_width`、`window_height`（窗口正常态尺寸记忆）。
 
 未知字段保留在磁盘但不参与逻辑。写入为原子替换；损坏时改名 `.bak` 后以默认配置启动。

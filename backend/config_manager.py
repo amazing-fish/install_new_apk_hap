@@ -18,6 +18,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "last_scan_dir": "",
     "recent_dirs": [],
     "log_output_dir": "",
+    "adb_path": "",
+    "hdc_path": "",
     "theme": "system",
     "parallel_install": True,
     "max_concurrency": 4,
@@ -55,6 +57,8 @@ FIELD_VALIDATORS = {
     "last_scan_dir": lambda value: isinstance(value, str),
     "recent_dirs": _valid_recent_dirs,
     "log_output_dir": lambda value: isinstance(value, str),
+    "adb_path": lambda value: isinstance(value, str),
+    "hdc_path": lambda value: isinstance(value, str),
     "theme": _valid_theme,
     "parallel_install": lambda value: isinstance(value, bool),
     "max_concurrency": _valid_max_concurrency,
@@ -162,10 +166,10 @@ class ConfigManager:
 
     def update_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
         with self._lock:
-            for key in ("log_output_dir", "theme", "parallel_install", "max_concurrency"):
+            for key in ("log_output_dir", "adb_path", "hdc_path", "theme", "parallel_install", "max_concurrency"):
                 if key in updates and FIELD_VALIDATORS[key](updates[key]):
                     value = updates[key]
-                    if key == "log_output_dir" and isinstance(value, str):
+                    if key in ("log_output_dir", "adb_path", "hdc_path") and isinstance(value, str):
                         value = value.strip()
                     self._config[key] = value
             self.save()

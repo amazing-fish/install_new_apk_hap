@@ -16,7 +16,8 @@ interface PyWebViewAPI {
   fetch_app_log: (targetKey: string, deviceId?: string) => Promise<{ ok: boolean }>;
   open_path_in_explorer: (targetPath: string) => Promise<{ ok: boolean; error?: string }>;
   choose_log_output_dir: () => Promise<{ ok: boolean; settings?: AppSettings; cancelled?: boolean }>;
-  update_settings: (updates: Partial<AppSettings>) => Promise<{ ok: boolean; settings: AppSettings }>;
+  choose_tool_executable: (toolName: 'adb' | 'hdc') => Promise<{ ok: boolean; settings?: AppSettings; tools?: Record<string, ToolDiagnostic>; cancelled?: boolean; error?: string }>;
+  update_settings: (updates: Partial<AppSettings>) => Promise<{ ok: boolean; settings: AppSettings; tools?: Record<string, ToolDiagnostic> }>;
   diagnose_environment: () => Promise<{ ok: boolean; tools: Record<string, ToolDiagnostic> }>;
   clear_logs: () => Promise<{ ok: boolean }>;
   window_start_drag: () => Promise<{ ok: boolean }>;
@@ -188,14 +189,16 @@ function createPreviewMockState(): InitialAppState {
       theme: 'system',
       logOutputDir: '',
       defaultLogOutputDir: 'D:\\',
+      adbPath: '',
+      hdcPath: '',
       parallelInstall: true,
       maxConcurrency: 4,
     },
     tools: {
-      adb: { available: true, path: 'C:\\Android\\Sdk\\platform-tools\\adb.exe', error: null },
-      hdc: { available: true, path: 'D:\\DevEco Studio\\sdk\\default\\openharmony\\toolchains\\hdc.exe', error: null },
-      aapt2: { available: true, path: 'vendor\\metadata-tools\\windows-x64\\aapt2.exe', error: null },
-      restool: { available: true, path: 'vendor\\metadata-tools\\windows-x64\\restool.exe', error: null },
+      adb: { available: true, path: 'C:\\Android\\Sdk\\platform-tools\\adb.exe', source: 'system', error: null },
+      hdc: { available: true, path: 'D:\\DevEco Studio\\sdk\\default\\openharmony\\toolchains\\hdc.exe', source: 'system', error: null },
+      aapt2: { available: true, path: 'vendor\\metadata-tools\\windows-x64\\aapt2.exe', source: 'bundled', error: null },
+      restool: { available: true, path: 'vendor\\metadata-tools\\windows-x64\\restool.exe', source: 'bundled', error: null },
     },
     appLogTargets: [
       { key: 'android_qiankun', displayName: '乾崑日志', remotePath: '/sdcard/Android/data/com.yinwang.qiankunapp/files', platform: 'android' },
@@ -422,6 +425,19 @@ export const bridgeApi = {
     return { ok: false, cancelled: true };
   },
 
+  async chooseToolExecutable(toolName: 'adb' | 'hdc') {
+    if (window.pywebview?.api) {
+      return window.pywebview.api.choose_tool_executable(toolName);
+    }
+    emitMock('toast', {
+      id: `t-${Date.now()}`,
+      title: '预览模式',
+      message: `桌面端将弹出 ${toolName.toUpperCase()} 可执行文件选择对话框`,
+      variant: 'info',
+    });
+    return { ok: false, cancelled: true };
+  },
+
   async updateSettings(updates: Partial<AppSettings>) {
     if (window.pywebview?.api) {
       return window.pywebview.api.update_settings(updates);
@@ -429,7 +445,7 @@ export const bridgeApi = {
     if (mockState) {
       mockState.settings = { ...mockState.settings, ...updates };
       emitMock('settings', mockState.settings);
-      return { ok: true, settings: mockState.settings };
+      return { ok: true, settings: mockState.settings, tools: mockState.tools };
     }
     return {
       ok: true,
@@ -437,6 +453,8 @@ export const bridgeApi = {
         theme: updates.theme ?? 'system',
         logOutputDir: updates.logOutputDir ?? '',
         defaultLogOutputDir: 'D:\\',
+        adbPath: updates.adbPath ?? '',
+        hdcPath: updates.hdcPath ?? '',
         parallelInstall: updates.parallelInstall ?? true,
         maxConcurrency: updates.maxConcurrency ?? 4,
       },

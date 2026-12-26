@@ -51,6 +51,8 @@ export default function App() {
     theme: 'system',
     logOutputDir: '',
     defaultLogOutputDir: 'D:\\',
+    adbPath: '',
+    hdcPath: '',
     parallelInstall: true,
     maxConcurrency: 4,
   });
@@ -358,6 +360,9 @@ export default function App() {
       if (res?.settings && acceptEventRevision('settings', res.settings.rev)) {
         setSettings(res.settings);
       }
+      if (res?.tools) {
+        setTools(res.tools);
+      }
     } catch (err) {
       if ((revisionsRef.current.settings ?? 0) === revBefore) {
         setSettings(prevSettings);
@@ -494,6 +499,15 @@ export default function App() {
           const res = await bridgeApi.chooseLogOutputDir();
           if (res?.settings && acceptEventRevision('settings', res.settings.rev)) {
             setSettings(res.settings);
+          }
+        }}
+        onChooseToolPath={async (tool) => {
+          const res = await bridgeApi.chooseToolExecutable(tool);
+          if (res?.settings && acceptEventRevision('settings', res.settings.rev)) {
+            setSettings(res.settings);
+          }
+          if (res?.tools) {
+            setTools(res.tools);
           }
         }}
         onRefreshDiagnostics={async () => {

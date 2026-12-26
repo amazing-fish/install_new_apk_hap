@@ -21,7 +21,7 @@ from controller import (
     resolve_target,
     run_install_plan,
 )
-from infra.tools import diagnose_tools
+from infra.tools import diagnose_tools, set_custom_tool_paths
 from metadata.loader import PackageLabelLoader, file_fingerprint
 from packages import PACKAGE_KINDS, SUFFIX_TO_KIND, PackageSlot, apk_allow_test, find_packages
 from platforms import DRIVERS, DeviceDetectionResult, DeviceInfo, detect_devices, driver_for
@@ -65,6 +65,13 @@ def _folder_dialog_type(webview_module):
     return webview_module.FOLDER_DIALOG
 
 
+def _open_file_dialog_type(webview_module):
+    file_dialog = getattr(webview_module, "FileDialog", None)
+    if file_dialog is not None:
+        return file_dialog.OPEN
+    return webview_module.OPEN_DIALOG
+
+
 class InstallerBridge:
     """Exposes RPC methods to the frontend and pushes live events back."""
 
@@ -88,6 +95,11 @@ class InstallerBridge:
 
         cfg_path = config_path or default_config_path()
         self.config_manager = ConfigManager(cfg_path)
+        cfg_init = self.config_manager.data
+        set_custom_tool_paths(
+            adb=str(cfg_init.get("adb_path", "")),
+            hdc=str(cfg_init.get("hdc_path", "")),
+        )
         cache_path = cfg_path.parent / "metadata_cache.json"
 
         self.devices: List[DeviceInfo] = []
@@ -430,6 +442,8 @@ class InstallerBridge:
                     "theme": cfg.get("theme", "system"),
                     "logOutputDir": cfg.get("log_output_dir", ""),
                     "defaultLogOutputDir": str(default_log_output_dir()),
+                    "adbPath": cfg.get("adb_path", ""),
+                    "hdcPath": cfg.get("hdc_path", ""),
                     "parallelInstall": bool(cfg.get("parallel_install", True)),
                     "maxConcurrency": int(cfg.get("max_concurrency", 4)),
                 },
@@ -1286,12 +1300,49 @@ class InstallerBridge:
         selected = result[0] if isinstance(result, (list, tuple)) else str(result)
         return self.update_settings({"logOutputDir": selected})
 
+    def choose_tool_executable(self, tool_name: str) -> Dict[str, Any]:
+        if tool_name not in ("adb", "hdc"):
+            return {"ok": False, "error": f"不支持自定义该工具：{tool_name}"}
+        win = self._window
+        if win is None:
+            return {"ok": False, "error": "窗口未就绪"}
+        try:
+            import webview
+
+            cfg = self.config_manager.data
+            configured = str(cfg.get(f"{tool_name}_path", "")).strip()
+            candidate_path: Optional[Path] = None
+            if configured:
+                p = Path(os.path.expandvars(configured.strip('"'))).expanduser()
+                candidate_path = p if p.is_dir() else p.parent
+            else:
+                with self._state_lock:
+                    cached = self._tools_cache.get(tool_name) if self._tools_cache else None
+                if isinstance(cached, dict) and cached.get("path"):
+                    candidate_path = Path(str(cached["path"])).parent
+            start_dir = str(candidate_path) if candidate_path and candidate_path.is_dir() else ""
+            kwargs: Dict[str, Any] = {"directory": start_dir}
+            if os.name == "nt":
+                kwargs["file_types"] = ("可执行文件 (*.exe)", "所有文件 (*.*)")
+            result = win.create_file_dialog(_open_file_dialog_type(webview), **kwargs)
+        except Exception as error:
+            return {"ok": False, "error": str(error)}
+        if not result:
+            return {"ok": False, "cancelled": True}
+        selected = result[0] if isinstance(result, (list, tuple)) else str(result)
+        setting_key = "adbPath" if tool_name == "adb" else "hdcPath"
+        return self.update_settings({setting_key: selected})
+
     def update_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
         mapped: Dict[str, Any] = {}
         if "theme" in updates:
             mapped["theme"] = updates["theme"]
         if "logOutputDir" in updates:
             mapped["log_output_dir"] = updates["logOutputDir"]
+        if "adbPath" in updates:
+            mapped["adb_path"] = updates["adbPath"]
+        if "hdcPath" in updates:
+            mapped["hdc_path"] = updates["hdcPath"]
         if "parallelInstall" in updates:
             mapped["parallel_install"] = bool(updates["parallelInstall"])
         if "maxConcurrency" in updates:
@@ -1299,23 +1350,42 @@ class InstallerBridge:
                 mapped["max_concurrency"] = max(1, min(8, int(updates["maxConcurrency"])))
             except (TypeError, ValueError):
                 pass
+        tool_paths_changed = "adb_path" in mapped or "hdc_path" in mapped
         with self._state_lock:
             cfg = self.config_manager.update_settings(mapped)
+            if tool_paths_changed:
+                set_custom_tool_paths(
+                    adb=str(cfg.get("adb_path", "")),
+                    hdc=str(cfg.get("hdc_path", "")),
+                )
             settings_payload = {
                 "rev": self._next_rev_locked("settings"),
                 "theme": cfg.get("theme", "system"),
                 "logOutputDir": cfg.get("log_output_dir", ""),
                 "defaultLogOutputDir": str(default_log_output_dir()),
+                "adbPath": cfg.get("adb_path", ""),
+                "hdcPath": cfg.get("hdc_path", ""),
                 "parallelInstall": bool(cfg.get("parallel_install", True)),
                 "maxConcurrency": int(cfg.get("max_concurrency", 4)),
             }
+            is_closing = self._closing or self._closed
         self._emit("settings", settings_payload)
         if "theme" in mapped and self._window_controller is not None:
             try:
                 self._window_controller.apply_theme_mode(settings_payload["theme"])
             except Exception:
                 pass
-        return {"ok": True, "settings": settings_payload}
+        result: Dict[str, Any] = {"ok": True, "settings": settings_payload}
+        if tool_paths_changed:
+            report = diagnose_tools()
+            with self._state_lock:
+                self._tools_cache = dict(report)
+                self._tools_ready.set()
+            self._emit("tools", report)
+            result["tools"] = report
+            if not is_closing:
+                self.refresh_devices()
+        return result
 
     def diagnose_environment(self) -> Dict[str, Any]:
         report = diagnose_tools()
@@ -1413,6 +1483,9 @@ class JsApiFacade:
 
     def choose_log_output_dir(self) -> Dict[str, Any]:
         return self._bridge.choose_log_output_dir()
+
+    def choose_tool_executable(self, tool_name: str) -> Dict[str, Any]:
+        return self._bridge.choose_tool_executable(tool_name)
 
     def update_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
         return self._bridge.update_settings(updates)

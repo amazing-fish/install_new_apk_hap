@@ -98,3 +98,23 @@ def test_failed_save_keeps_previous_file_and_no_temporary(tmp_path: Path, monkey
 
     assert config_path.read_bytes() == before
     assert [p.name for p in tmp_path.iterdir()] == ["app_config.json"]
+
+
+def test_tool_path_settings_persist_trim_and_validate(tmp_path: Path) -> None:
+    config_path = tmp_path / "app_config.json"
+    config_path.write_text(json.dumps({
+        "adb_path": 123,
+        "hdc_path": ["invalid"],
+    }), encoding="utf-8")
+
+    manager = ConfigManager(config_path)
+    assert manager.data["adb_path"] == ""
+    assert manager.data["hdc_path"] == ""
+
+    updated = manager.update_settings({"adb_path": "  C:/tools/adb.exe  ", "hdc_path": " D:/sdk/hdc.exe "})
+    assert updated["adb_path"] == "C:/tools/adb.exe"
+    assert updated["hdc_path"] == "D:/sdk/hdc.exe"
+
+    reloaded = ConfigManager(config_path)
+    assert reloaded.data["adb_path"] == "C:/tools/adb.exe"
+    assert reloaded.data["hdc_path"] == "D:/sdk/hdc.exe"

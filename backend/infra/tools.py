@@ -18,7 +18,7 @@ import tempfile
 import threading
 import zipfile
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 
 class ToolError(RuntimeError):
@@ -31,6 +31,36 @@ class AdbError(ToolError):
 
 class HdcError(ToolError):
     pass
+
+
+@dataclass(frozen=True)
+class ToolResolution:
+    path: str
+    source: str  # "env" | "custom" | "system" | "bundled"
+
+
+_CUSTOM_TOOL_PATHS_LOCK = threading.RLock()
+_CUSTOM_TOOL_PATHS: Dict[str, str] = {"adb": "", "hdc": ""}
+
+
+def set_custom_tool_paths(*, adb: Optional[str] = None, hdc: Optional[str] = None) -> None:
+    """Update in-memory custom executable paths configured via application settings."""
+    with _CUSTOM_TOOL_PATHS_LOCK:
+        if adb is not None:
+            _CUSTOM_TOOL_PATHS["adb"] = adb.strip()
+        if hdc is not None:
+            _CUSTOM_TOOL_PATHS["hdc"] = hdc.strip()
+
+
+def get_custom_tool_paths() -> Dict[str, str]:
+    with _CUSTOM_TOOL_PATHS_LOCK:
+        return dict(_CUSTOM_TOOL_PATHS)
+
+
+def clear_custom_tool_paths() -> None:
+    with _CUSTOM_TOOL_PATHS_LOCK:
+        _CUSTOM_TOOL_PATHS["adb"] = ""
+        _CUSTOM_TOOL_PATHS["hdc"] = ""
 
 
 def executable_name(stem: str) -> str:
@@ -50,19 +80,50 @@ def configured_path(value: str) -> Path:
     return Path(os.path.expandvars(value.strip().strip('"'))).expanduser()
 
 
-def resolve_adb_executable() -> str:
-    """ADB_EXECUTABLE -> PATH -> Android SDK platform-tools."""
+def _resolve_explicit_path(
+    raw_value: str,
+    exe_name: str,
+    *,
+    allow_dir: bool,
+    error_cls: type[ToolError],
+    error_label: str,
+) -> str:
+    path = configured_path(raw_value)
+    if allow_dir and path.is_dir():
+        path /= exe_name
+    if not is_executable(path):
+        raise error_cls(f"{error_label} 不存在或不可执行：{path}")
+    return str(path.resolve())
+
+
+def resolve_adb() -> ToolResolution:
+    """ADB_EXECUTABLE -> custom setting -> PATH / Android SDK -> bundled fallback."""
     name = executable_name("adb")
     value = os.environ.get("ADB_EXECUTABLE", "").strip()
     if value:
-        path = configured_path(value)
-        if not is_executable(path):
-            raise AdbError(f"ADB_EXECUTABLE 指定的 adb 不存在或不可执行：{path}")
-        return str(path.resolve())
+        resolved = _resolve_explicit_path(
+            value,
+            name,
+            allow_dir=False,
+            error_cls=AdbError,
+            error_label="ADB_EXECUTABLE 指定的 adb",
+        )
+        return ToolResolution(resolved, "env")
+
+    custom = get_custom_tool_paths().get("adb", "")
+    if custom:
+        resolved = _resolve_explicit_path(
+            custom,
+            name,
+            allow_dir=True,
+            error_cls=AdbError,
+            error_label="应用设置指定的 adb",
+        )
+        return ToolResolution(resolved, "custom")
 
     found = shutil.which(name)
     if found:
-        return str(Path(found).resolve())
+        return ToolResolution(str(Path(found).resolve()), "system")
 
     roots = [os.environ.get(variable, "").strip() for variable in ("ANDROID_SDK_ROOT", "ANDROID_HOME")]
     if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
@@ -70,22 +131,45 @@ def resolve_adb_executable() -> str:
     for root in filter(None, roots):
         found = executable_or_none(configured_path(root) / "platform-tools" / name)
         if found:
-            return found
-    raise AdbError("未找到 adb；请设置 ADB_EXECUTABLE 为完整可执行文件路径，或将 platform-tools 加入 PATH")
+            return ToolResolution(found, "system")
+
+    bundled = _fallback_device_tool(name, AdbError)
+    if bundled:
+        return ToolResolution(bundled, "bundled")
+
+    raise AdbError("未找到 adb；可在设置中指定自定义路径、设置 ADB_EXECUTABLE，或将 platform-tools 加入 PATH")
 
 
-def resolve_hdc_executable() -> str:
-    """Explicit file/directory -> DEVECO_SDK_HOME -> PATH -> standard Windows SDK locations."""
+def resolve_adb_executable() -> str:
+    """Return resolved adb executable path."""
+    return resolve_adb().path
+
+
+def resolve_hdc() -> ToolResolution:
+    """HDC_EXECUTABLE/HDC_PATH -> custom setting -> DEVECO_SDK_HOME -> PATH / SDK -> bundled fallback."""
     name = executable_name("hdc")
     for variable in ("HDC_EXECUTABLE", "HDC_PATH"):
         value = os.environ.get(variable, "").strip()
         if value:
-            path = configured_path(value)
-            if variable == "HDC_PATH" and path.is_dir():
-                path /= name
-            if not is_executable(path):
-                raise HdcError(f"{variable} 指定的 HDC 不存在或不可执行：{path}")
-            return str(path.resolve())
+            resolved = _resolve_explicit_path(
+                value,
+                name,
+                allow_dir=(variable == "HDC_PATH"),
+                error_cls=HdcError,
+                error_label=f"{variable} 指定的 HDC",
+            )
+            return ToolResolution(resolved, "env")
+
+    custom = get_custom_tool_paths().get("hdc", "")
+    if custom:
+        resolved = _resolve_explicit_path(
+            custom,
+            name,
+            allow_dir=True,
+            error_cls=HdcError,
+            error_label="应用设置指定的 HDC",
+        )
+        return ToolResolution(resolved, "custom")
 
     sdk = os.environ.get("DEVECO_SDK_HOME", "").strip()
     if sdk:
@@ -93,12 +177,12 @@ def resolve_hdc_executable() -> str:
         for relative in ("default/openharmony/toolchains", "openharmony/toolchains", "toolchains"):
             found = executable_or_none(root / relative / name)
             if found:
-                return found
+                return ToolResolution(found, "env")
         raise HdcError(f"DEVECO_SDK_HOME 中未找到可执行的 HDC：{root}")
 
     found = shutil.which(name)
     if found:
-        return str(Path(found).resolve())
+        return ToolResolution(str(Path(found).resolve()), "system")
 
     if os.name == "nt":
         for variable, relative in (
@@ -111,8 +195,18 @@ def resolve_hdc_executable() -> str:
             if root:
                 found = executable_or_none(Path(root) / relative / name)
                 if found:
-                    return found
-    raise HdcError("未找到 HDC；请设置 HDC_EXECUTABLE 为完整可执行文件路径，或将 toolchains 加入 PATH")
+                    return ToolResolution(found, "system")
+
+    bundled = _fallback_device_tool(name, HdcError)
+    if bundled:
+        return ToolResolution(bundled, "bundled")
+
+    raise HdcError("未找到 HDC；可在设置中指定自定义路径、设置 HDC_EXECUTABLE，或将 toolchains 加入 PATH")
+
+
+def resolve_hdc_executable() -> str:
+    """Return resolved hdc executable path."""
+    return resolve_hdc().path
 
 
 @dataclass(frozen=True)
@@ -127,22 +221,26 @@ def _configured_tool(variable: str) -> Optional[str]:
 
 
 _BUNDLED_TOOLS_LOCK = threading.Lock()
+_BUNDLED_DEVICE_TOOLS_LOCK = threading.Lock()
 
 
-def _persistent_tools_cache_root() -> Path:
+def _persistent_tools_cache_root(
+    subdir: str = "package_tools",
+    temp_dirname: str = "install_new_apk_hap_tools",
+) -> Path:
     """Return a writable persistent directory for lazily extracted bundled tools."""
     if os.name == "nt":
         for var in ("LOCALAPPDATA", "APPDATA"):
             base = os.environ.get(var, "").strip()
             if base:
-                candidate = Path(base) / "install_new_apk_hap" / "package_tools"
+                candidate = Path(base) / "install_new_apk_hap" / subdir
                 try:
                     candidate.mkdir(parents=True, exist_ok=True)
                     if os.access(candidate, os.W_OK):
                         return candidate
                 except OSError:
                     pass
-    fallback = Path(tempfile.gettempdir()) / "install_new_apk_hap_tools"
+    fallback = Path(tempfile.gettempdir()) / temp_dirname
     fallback.mkdir(parents=True, exist_ok=True)
     return fallback
 
@@ -167,8 +265,8 @@ def _is_extracted_tools_dir_valid(target_dir: Path, manifest_bytes: bytes, manif
         return False
 
 
-def _extract_bundled_tools_zip(zip_path: Path) -> Optional[Path]:
-    """Lazily extract `package_tools.zip` once into persistent cache and verify SHA-256."""
+def _extract_bundled_tools_zip(zip_path: Path, *, cache_root: Optional[Path] = None) -> Optional[Path]:
+    """Lazily extract a bundled tools zip once into persistent cache and verify SHA-256."""
     with zipfile.ZipFile(zip_path, "r") as archive:
         manifest_bytes = archive.read("manifest.json")
         manifest = json.loads(manifest_bytes.decode("utf-8"))
@@ -179,21 +277,21 @@ def _extract_bundled_tools_zip(zip_path: Path) -> Optional[Path]:
             or not isinstance(files, dict)
             or not files
         ):
-            raise ValueError("Invalid bundled package_tools manifest")
+            raise ValueError(f"Invalid bundled {zip_path.stem} manifest")
 
         allowed = set(files.keys()) | {"manifest.json"}
         for member in archive.namelist():
             if member not in allowed or "/" in member or "\\" in member or ".." in member:
-                raise ValueError(f"Unexpected archive entry in package_tools.zip: {member}")
+                raise ValueError(f"Unexpected archive entry in {zip_path.name}: {member}")
 
         digest = hashlib.sha256(manifest_bytes).hexdigest()[:16]
-        cache_root = _persistent_tools_cache_root()
-        target_dir = cache_root / digest
+        resolved_cache_root = cache_root if cache_root is not None else _persistent_tools_cache_root()
+        target_dir = resolved_cache_root / digest
 
         if _is_extracted_tools_dir_valid(target_dir, manifest_bytes, manifest):
             return target_dir
 
-        tmp_dir = Path(tempfile.mkdtemp(prefix=f".extract_{digest}_", dir=cache_root))
+        tmp_dir = Path(tempfile.mkdtemp(prefix=f".extract_{digest}_", dir=resolved_cache_root))
         try:
             for name, expected_hash in files.items():
                 data = archive.read(name)
@@ -209,7 +307,7 @@ def _extract_bundled_tools_zip(zip_path: Path) -> Optional[Path]:
                 return target_dir
 
             if target_dir.exists():
-                stale_dir = Path(tempfile.mkdtemp(prefix=f".stale_{digest}_", dir=cache_root))
+                stale_dir = Path(tempfile.mkdtemp(prefix=f".stale_{digest}_", dir=resolved_cache_root))
                 shutil.rmtree(stale_dir, ignore_errors=True)
                 try:
                     os.replace(target_dir, stale_dir)
@@ -247,12 +345,53 @@ def bundled_tools_directory() -> Optional[Path]:
     return direct
 
 
+def bundled_device_tools_directory() -> Optional[Path]:
+    """Return the frozen application's device_tools directory, lazily extracting archive if present."""
+    root = getattr(sys, "_MEIPASS", None) if getattr(sys, "frozen", False) else None
+    if not root:
+        return None
+    root_path = Path(root)
+    direct = root_path / "device_tools"
+    if direct.is_dir():
+        return direct
+    archive = root_path / "device_tools.zip"
+    if archive.is_file():
+        with _BUNDLED_DEVICE_TOOLS_LOCK:
+            if direct.is_dir():
+                return direct
+            cache_root = _persistent_tools_cache_root(
+                "device_tools",
+                "install_new_apk_hap_device_tools",
+            )
+            return _extract_bundled_tools_zip(archive, cache_root=cache_root)
+    return None
+
+
 def _repo_vendor_tools_directory() -> Optional[Path]:
     """In Windows source runs, allow using checked-in vendor metadata tools as fallback."""
     if os.name != "nt":
         return None
     candidate = Path(__file__).resolve().parents[2] / "vendor" / "metadata-tools" / "windows-x64"
     return candidate if candidate.is_dir() else None
+
+
+def _repo_vendor_device_tools_directory() -> Optional[Path]:
+    """In Windows source runs, allow using checked-in vendor device tools as fallback."""
+    if os.name != "nt":
+        return None
+    candidate = Path(__file__).resolve().parents[2] / "vendor" / "device-tools" / "windows-x64"
+    return candidate if candidate.is_dir() else None
+
+
+def _fallback_device_tool(name: str, error_cls: type[ToolError]) -> Optional[str]:
+    if getattr(sys, "frozen", False):
+        try:
+            directory = bundled_device_tools_directory()
+        except (OSError, ValueError, zipfile.BadZipFile) as err:
+            raise error_cls(f"内置工具包损坏或无法解压：{err}") from err
+        return executable_or_none(directory / name) if directory else None
+    directory = _repo_vendor_device_tools_directory()
+    return executable_or_none(directory / name) if directory else None
 
 
 def _bundled_tool(name: str) -> Optional[str]:
@@ -265,15 +404,20 @@ def _vendor_tool(name: str) -> Optional[str]:
     return executable_or_none(directory / name) if directory else None
 
 
-def resolve_metadata_tools() -> MetadataTools:
+def resolve_metadata_tools_with_sources() -> Tuple[MetadataTools, Dict[str, Optional[str]]]:
     """Explicit overrides -> bundled EXE tools -> PATH / SDK -> Windows repo vendor fallback."""
     suffix = ".exe" if os.name == "nt" else ""
+    aapt_source: Optional[str] = None
     if os.environ.get("AAPT2_EXECUTABLE", "").strip():
         aapt = _configured_tool("AAPT2_EXECUTABLE")
+        aapt_source = "env" if aapt else None
     elif getattr(sys, "frozen", False):
         aapt = _bundled_tool("aapt2.exe")
+        aapt_source = "bundled" if aapt else None
     else:
         aapt = shutil.which("aapt2" + suffix)
+        if aapt:
+            aapt_source = "system"
         for variable in ("ANDROID_SDK_ROOT", "ANDROID_HOME"):
             if aapt:
                 break
@@ -284,50 +428,69 @@ def resolve_metadata_tools() -> MetadataTools:
                 for version in sorted(versions, key=lambda p: tuple(map(int, p.name.split("."))), reverse=True):
                     aapt = executable_or_none(version / ("aapt2" + suffix))
                     if aapt:
+                        aapt_source = "system"
                         break
         if not aapt:
             aapt = _vendor_tool("aapt2.exe")
+            aapt_source = "bundled" if aapt else None
 
+    restool_source: Optional[str] = None
     if os.environ.get("RESTOOL_EXECUTABLE", "").strip():
         restool = _configured_tool("RESTOOL_EXECUTABLE")
+        restool_source = "env" if restool else None
     elif getattr(sys, "frozen", False):
         restool = _bundled_tool("restool.exe")
+        restool_source = "bundled" if restool else None
     else:
         restool = shutil.which("restool" + suffix)
+        if restool:
+            restool_source = "system"
         if not restool:
             try:
-                restool = executable_or_none(Path(resolve_hdc_executable()).with_name("restool" + suffix))
+                hdc_res = resolve_hdc()
+                restool = executable_or_none(Path(hdc_res.path).with_name("restool" + suffix))
+                if restool:
+                    restool_source = "bundled" if hdc_res.source == "bundled" else "system"
             except (HdcError, OSError):
                 pass
         if not restool:
             restool = _vendor_tool("restool.exe")
-    return MetadataTools(aapt, restool)
+            restool_source = "bundled" if restool else None
+    return MetadataTools(aapt, restool), {"aapt2": aapt_source, "restool": restool_source}
+
+
+def resolve_metadata_tools() -> MetadataTools:
+    """Explicit overrides -> bundled EXE tools -> PATH / SDK -> Windows repo vendor fallback."""
+    tools, _sources = resolve_metadata_tools_with_sources()
+    return tools
 
 
 def diagnose_tools() -> Dict[str, Dict[str, Optional[str] | bool]]:
-    """Return structured availability and resolved path for all external tools."""
+    """Return structured availability, resolved path, and source for all external tools."""
     report: Dict[str, Dict[str, Optional[str] | bool]] = {}
     try:
-        adb_path = resolve_adb_executable()
-        report["adb"] = {"available": True, "path": adb_path, "error": None}
+        adb_res = resolve_adb()
+        report["adb"] = {"available": True, "path": adb_res.path, "source": adb_res.source, "error": None}
     except AdbError as err:
-        report["adb"] = {"available": False, "path": None, "error": str(err)}
+        report["adb"] = {"available": False, "path": None, "source": None, "error": str(err)}
 
     try:
-        hdc_path = resolve_hdc_executable()
-        report["hdc"] = {"available": True, "path": hdc_path, "error": None}
+        hdc_res = resolve_hdc()
+        report["hdc"] = {"available": True, "path": hdc_res.path, "source": hdc_res.source, "error": None}
     except HdcError as err:
-        report["hdc"] = {"available": False, "path": None, "error": str(err)}
+        report["hdc"] = {"available": False, "path": None, "source": None, "error": str(err)}
 
-    meta = resolve_metadata_tools()
+    meta, sources = resolve_metadata_tools_with_sources()
     report["aapt2"] = {
         "available": bool(meta.aapt2),
         "path": meta.aapt2,
+        "source": sources["aapt2"],
         "error": None if meta.aapt2 else "未找到 aapt2（APK 应用名/版本解析不可用，仍可正常安装）",
     }
     report["restool"] = {
         "available": bool(meta.restool),
         "path": meta.restool,
+        "source": sources["restool"],
         "error": None if meta.restool else "未找到 restool（HAP 资源型名称解析不可用，仍可正常安装）",
     }
     return report
