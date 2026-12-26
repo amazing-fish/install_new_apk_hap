@@ -32,11 +32,16 @@ def test_android_crash_log_reports_unstartable_adb(tmp_path, adb_executable, fak
 
 
 def test_android_crash_log_without_adb_raises(monkeypatch, tmp_path) -> None:
+    from infra import tools
+
     monkeypatch.delenv("ADB_EXECUTABLE", raising=False)
     monkeypatch.delenv("ANDROID_SDK_ROOT", raising=False)
     monkeypatch.delenv("ANDROID_HOME", raising=False)
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    tools.clear_custom_tool_paths()
+    monkeypatch.setattr(tools, "bundled_device_tools_directory", lambda: None)
+    monkeypatch.setattr(tools, "_repo_vendor_device_tools_directory", lambda: None)
     with pytest.raises(AdbError, match="未找到 adb"):
         ANDROID.collect_crash_log("android-device", tmp_path)
 
