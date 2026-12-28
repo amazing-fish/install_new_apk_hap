@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   ChevronDown,
@@ -62,7 +62,12 @@ export function LogConsole({ logs, onClear, onCopyLogs, onCopyLine, onOpenPath }
   const [autoScroll, setAutoScroll] = useState(true);
   const [collapsed, setCollapsed] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const isProgrammaticScrollRef = useRef(false);
+  const programmaticScrollRafRef = useRef<number | null>(null);
+  const autoScrollRef = useRef(autoScroll);
+  autoScrollRef.current = autoScroll;
+  const lastViewportSizeRef = useRef({ width: 0, height: 0 });
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -75,28 +80,72 @@ export function LogConsole({ logs, onClear, onCopyLogs, onCopyLine, onOpenPath }
     });
   }, [logs, levelFilter, query]);
 
-  const lastLogId = filtered.length > 0 ? filtered[filtered.length - 1].id : 0;
+  const hasLogs = filtered.length > 0;
+  const lastLogId = hasLogs ? filtered[filtered.length - 1].id : 0;
 
-  const scrollToBottom = () => {
+  const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     isProgrammaticScrollRef.current = true;
     el.scrollTop = el.scrollHeight;
-    window.requestAnimationFrame(() => {
+    if (programmaticScrollRafRef.current !== null) {
+      window.cancelAnimationFrame(programmaticScrollRafRef.current);
+    }
+    programmaticScrollRafRef.current = window.requestAnimationFrame(() => {
+      programmaticScrollRafRef.current = null;
       isProgrammaticScrollRef.current = false;
     });
-  };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (programmaticScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(programmaticScrollRafRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (autoScroll && !collapsed) {
       scrollToBottom();
     }
-  }, [filtered.length, lastLogId, autoScroll, collapsed]);
+  }, [filtered.length, lastLogId, autoScroll, collapsed, scrollToBottom]);
+
+  useEffect(() => {
+    if (collapsed) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    lastViewportSizeRef.current = { width: el.clientWidth, height: el.clientHeight };
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      const viewport = scrollRef.current;
+      if (!viewport) return;
+      lastViewportSizeRef.current = { width: viewport.clientWidth, height: viewport.clientHeight };
+      if (autoScrollRef.current) {
+        scrollToBottom();
+      }
+    });
+    observer.observe(el);
+    if (contentRef.current) {
+      observer.observe(contentRef.current);
+    }
+    return () => observer.disconnect();
+  }, [collapsed, hasLogs, scrollToBottom]);
 
   const handleScroll = () => {
     if (isProgrammaticScrollRef.current) return;
     const el = scrollRef.current;
     if (!el) return;
+    if (
+      el.clientWidth !== lastViewportSizeRef.current.width ||
+      el.clientHeight !== lastViewportSizeRef.current.height
+    ) {
+      lastViewportSizeRef.current = { width: el.clientWidth, height: el.clientHeight };
+      if (autoScrollRef.current) {
+        scrollToBottom();
+        return;
+      }
+    }
     const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     const atBottom = distanceToBottom <= 24;
     if (!atBottom && autoScroll) {
@@ -115,15 +164,28 @@ export function LogConsole({ logs, onClear, onCopyLogs, onCopyLine, onOpenPath }
     if (!autoScroll) {
       setAutoScroll(true);
       scrollToBottom();
+    } else if (
+      scrollRef.current &&
+      scrollRef.current.scrollHeight - scrollRef.current.scrollTop - scrollRef.current.clientHeight > 24
+    ) {
+      scrollToBottom();
     } else {
       setAutoScroll(false);
     }
   };
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] shadow-xs overflow-hidden">
+    <section
+      className={`flex flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] shadow-xs overflow-hidden ${
+        collapsed ? 'shrink-0' : 'min-h-[104px] flex-1'
+      }`}
+    >
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3 py-1.5">
+      <div
+        className={`flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-1.5 ${
+          collapsed ? '' : 'border-b border-[var(--border-hairline)]'
+        }`}
+      >
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
@@ -220,14 +282,14 @@ export function LogConsole({ logs, onClear, onCopyLogs, onCopyLine, onOpenPath }
         <div
           ref={scrollRef}
           onScroll={handleScroll}
-          className="font-mono-code min-h-[168px] flex-1 overflow-auto bg-[#fafbfc] p-2 text-[11.5px] leading-[1.5] dark:bg-[#0d111a]"
+          className="font-mono-code min-h-0 flex-1 overflow-auto bg-[#fafbfc] p-2 text-[11.5px] leading-[1.5] dark:bg-[#0d111a]"
         >
           {filtered.length === 0 ? (
             <div className="flex h-full items-center justify-center text-[12px] text-[var(--ink-muted)] font-sans">
               {logs.length === 0 ? '暂无运行日志' : '没有符合当前过滤条件的日志'}
             </div>
           ) : (
-            <div className="flex flex-col gap-0.5">
+            <div ref={contentRef} className="flex flex-col gap-0.5">
               {filtered.map((entry) => {
                 const style = LEVEL_STYLES[entry.level] ?? LEVEL_STYLES.info;
                 return (

@@ -153,7 +153,7 @@ export function DevicePanel({
   const errorList = Object.entries(deviceErrors);
 
   return (
-    <section className="flex flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] shadow-xs">
+    <section className="flex shrink-0 flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] shadow-xs">
       {/* Header + Action Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-hairline)] px-3 py-2">
         <div className="flex flex-wrap items-center gap-1.5">
